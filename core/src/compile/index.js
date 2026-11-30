@@ -44,6 +44,8 @@ export function compile (_schema, partialOptions = {}) {
 
   const schema = /** @type {import('ajv').SchemaObject} */(clone(_schema))
   schema.$id = schema.$id ?? '_jl'
+  // ajv only knows the meta-schema of its own dialect and throws on any other $schema
+  delete schema.$schema
   const getJSONRef = resolveLocaleRefs(schema, options.ajv, options.locale, options.defaultLocale)
   // always called: when xI18n is off this strips the annotations rather than applying
   // them, so a schema carrying them stays valid instead of failing to normalize
