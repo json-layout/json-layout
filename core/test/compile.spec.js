@@ -12,6 +12,17 @@ describe('compile schema function', () => {
     assert.ok(compiled)
   })
 
+  it('should compile schemas declaring another $schema dialect with the default ajv', () => {
+    for (const $schema of ['http://json-schema.org/draft-07/schema#', 'https://json-schema.org/draft/2020-12/schema']) {
+      const schema = { $schema, type: 'object', properties: { str1: { type: 'string', minLength: 2 } } }
+      const compiled = compile(schema)
+      const validate = compiled.validates[compiled.mainTree]
+      assert.equal(validate({ str1: 'ab' }), true)
+      assert.equal(validate({ str1: 'a' }), false)
+      assert.equal(schema.$schema, $schema)
+    }
+  })
+
   it('should support serializing the compiled layout', async () => {
     const compiledLayout = compile({ type: 'string', layout: { if: "mode == 'read'" }, format: 'date-time' })
     const code = await serialize(compiledLayout)
