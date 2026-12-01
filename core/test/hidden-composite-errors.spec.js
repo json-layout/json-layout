@@ -44,4 +44,28 @@ describe('errors of hidden composite children', () => {
     assert.equal(section1.childError, true)
     assert.ok(!section2.childError)
   })
+
+  it('a list item whose summary hides its properties still reports their errors', async () => {
+    const compiledLayout = await compile({
+      type: 'object',
+      properties: {
+        list: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['title', 'href'],
+            layout: { switch: [{ if: 'summary', children: [] }] },
+            properties: { title: { type: 'string' }, href: { type: 'string' } }
+          }
+        }
+      }
+    })
+    const statefulLayout = new StatefulLayout(compiledLayout, compiledLayout.skeletonTrees[compiledLayout.mainTree], { initialValidation: 'always' }, { list: [{ title: 'GPL' }] })
+    const list = statefulLayout.stateTree.root.children?.[0]
+    const item = list?.children?.[0]
+    assert.equal(item?.options.summary, true)
+    assert.equal(item?.children?.length, 0)
+    assert.equal(item?.error, 'Required information: href')
+    assert.equal(list?.childError, true)
+  })
 })

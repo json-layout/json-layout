@@ -962,6 +962,10 @@ export function createStateNode (
   if (!error && !isCompositeLayout(layout, compiledLayout.components) && layout.comp !== 'slot') {
     error = context.errors?.findLast(matchNodeChildError)
   }
+  // a list item summary may render only some children, the item still reports the errors of the others
+  if (!error && options.summary && !layoutOnlyChild && isCompositeLayout(layout, compiledLayout.components) && layout.comp !== 'none') {
+    error = context.errors?.findLast(matchNodeChildError)
+  }
   if (!error && context.rehydrate && context.rehydrateErrors) {
     error = context.rehydrateErrors?.findLast(matchNodeChildError)
   }
