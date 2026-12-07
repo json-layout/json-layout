@@ -682,17 +682,20 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
             }
           : inputSchema,
         execute: async (/** @type {any} */ args, /** @type {CallOptions} */ options = {}) => {
-          const current = this._coreTools?.get(tool.name)
-          if (!current) {
-            return { content: [{ type: 'text', text: `Error: "${title}" is not open` }], isError: true }
+          const notOpen = () => ({ content: [{ type: 'text', text: `Error: "${title}" is not open` }], isError: true })
+          if (!writes) {
+            const current = this._coreTools?.get(tool.name)
+            return current ? current.execute(args) : notOpen()
           }
-          if (!writes) return current.execute(args)
           // a stray `save` is stripped on a session that does not offer it too
           const { save, ...rest } = args ?? {}
           const requested = save === true || save === 'true'
           // One write at a time, from the revision check to the save's snapshot: a write that
           // can store stores the state its preview was computed on, nothing landed since.
           const { result, saving } = await this._serial(async () => {
+            // looked up in turn: a reload queued before this write replaced the form's tools
+            const current = this._coreTools?.get(tool.name)
+            if (!current) return { result: notOpen() }
             if (canSave && (requested || auto) && this._isStale(options)) return { result: staleResult() }
             this._bump()
             /** @type {any} */

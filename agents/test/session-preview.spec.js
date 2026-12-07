@@ -341,6 +341,30 @@ describe('FormSession.revision', () => {
     assert.deepEqual(saved, [])
   })
 
+  it('a write queued behind reloadForm applies to the reloaded form', async () => {
+    for (const save of [false, true]) {
+      const { session, saved } = await open({ title: 'A' })
+      const reloading = tool(session, 'form_reloadForm').execute({})
+      const writing = tool(session, 'form_setFieldValue').execute({ path: '/title', value: 'AFTER_RELOAD', ...(save ? { save } : {}) })
+      assert.ok(!(await reloading).isError)
+      const r = await writing
+      assert.ok(!r.isError, r.content[0].text)
+      assert.equal(/** @type {any} */(session.data).title, 'AFTER_RELOAD', `save: ${save}`)
+      assert.deepEqual(saved, save ? [{ title: 'AFTER_RELOAD' }] : [])
+    }
+  })
+
+  it('a saveForm queued behind reloadForm saves the reloaded form', async () => {
+    const { session, saved } = await open({ title: 'A' })
+    await tool(session, 'form_setFieldValue').execute({ path: '/title', value: 'B' })
+    const reloading = tool(session, 'form_reloadForm').execute({})
+    const saving = tool(session, 'form_saveForm').execute({})
+    await reloading
+    const r = await saving
+    assert.ok(!r.isError, r.content[0].text)
+    assert.deepEqual(saved, [{ title: 'Changed on the server' }])
+  })
+
   it('a call refused or failing does not hold the calls after it', async () => {
     const { session } = await open({ title: 'A' })
     const stale = session.revision

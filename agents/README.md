@@ -64,7 +64,9 @@ and with any change of the form's data made outside the tools (a list the form f
 request), never with a read or a preview. The session runs its writes, `saveForm` and
 `reloadForm` one at a time, from the revision check to the save's snapshot: a write landing while
 another waits on a request (a referential value being checked) runs after it, and is not in what
-it stores. Give it back with the call the preview approved:
+it stores. That holds in `explicit` save mode. In `auto` mode the writes landing during a save
+coalesce into one queued save of the last of them, so a reviewed write and a later write without a
+revision can share a save. Give it back with the call the preview approved:
 `tool.execute(args, { revision })`. A call that can store (`save` asked, `saveForm`, any write of
 an auto-save session) whose revision is not the session's is refused with nothing applied,
 `the form changed since this call was reviewed; call it again` (`STALE_REVISION`); a draft write
