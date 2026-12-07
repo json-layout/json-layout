@@ -84,6 +84,29 @@ describe('webmcp list items get the keys the form generates for a new item', () 
     assert.deepEqual(layout.activatedItems, activated)
   })
 
+  it('should apply the defaults of written items without moving the focus of the person watching', async () => {
+    /** @type {string[]} */
+    const focused = []
+    const compiled = compile(schema)
+    const layout = new StatefulLayout(compiled, compiled.skeletonTrees[compiled.mainTree], { validateOn: 'input', debounceInputMs: 0, onAutofocus: (/** @type {string} */ key) => { focused.push(key) } }, { layers: [{ title: 'zero', uuid: 'u0' }, { title: 'edited', uuid: 'u1' }] })
+    const webmcp = new WebMCP(layout, { dataTitle: 'map' })
+    const setData = /** @type {any} */(webmcp.getTools().find((t) => t.name === 'setData'))
+    // the person edits the second layer
+    const list = /** @type {any} */(layout.stateTree.root.children?.find((c) => c.key === 'layers'))
+    layout.activateItem(list, 1)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    focused.length = 0
+    const activated = { ...layout.activatedItems }
+    await setData.execute({ data: { layers: [{ title: 'zero', uuid: 'u0' }, { title: 'edited', uuid: 'u1' }, { title: 'new' }] } })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.deepEqual(/** @type {any} */(layout.data).layers[2].colors, { type: 'single', value: '#888888' })
+    assert.deepEqual(focused, [], 'no autofocus event while the defaults are applied')
+    assert.deepEqual(layout.activatedItems, activated)
+    // a whole data write re-resolves the activation from the data: the pass marks no item as
+    // chosen by the person on top of it
+    assert.deepEqual([.../** @type {any} */(layout)._explicitActivatedItems], [])
+  })
+
   it('should generate the uuid of an item editArray adds with a value', async () => {
     const { run, layers } = form()
     const answer = await run('editArray', { path: '/layers', action: 'add', value: { title: 'one' } })

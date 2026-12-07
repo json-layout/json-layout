@@ -80,31 +80,39 @@ function listsUnder (node, found = []) {
  * @param {unknown} before - the data before the write
  */
 export function applyWrittenItemsDefaults (statefulLayout, before) {
+  // Opened through the state layer's internals, not activateItem: that one marks the item as
+  // chosen by the person and moves the focus to it, and the person watching the form would see
+  // it jump at each write of the agent. The activation as it was after the write is put back
+  // whole at the end, keys and explicit marks alike.
+  const internals = /** @type {any} */(statefulLayout)
+  const activatedBefore = statefulLayout.activatedItems
+  const explicitBefore = new Set(internals._explicitActivatedItems)
+  const autofocusBefore = internals._autofocusTarget
+  let opened = false
   /** @param {string} listKey */
   const visitList = (listKey) => {
     let list = resolveNode(statefulLayout.stateTree.root, listKey)
     if (!list || list.layout.comp !== 'list' || !Array.isArray(list.data)) return
-    const previous = statefulLayout.activatedItems[list.fullKey]
-    let opened = false
     const count = list.data.length
     for (let index = 0; index < count; index++) {
       const item = list.children?.find((child) => child.key === index)
       if (!item || !isPlainObject(item.data) || equal(valueAt(before, item.dataPath), item.data)) continue
       if (item.options.summary) {
-        statefulLayout.activateItem(list, index)
+        statefulLayout.activatedItems = { ...statefulLayout.activatedItems, [list.fullKey]: index }
+        internals.updateState()
         opened = true
       }
       const shown = resolveNode(statefulLayout.stateTree.root, item.fullKey)
       for (const nested of shown ? listsUnder(shown) : []) visitList(nested.fullKey)
       list = resolveNode(statefulLayout.stateTree.root, listKey) ?? list
     }
-    if (!opened) return
-    const current = resolveNode(statefulLayout.stateTree.root, listKey)
-    if (!current) return
-    if (typeof previous === 'number') statefulLayout.activateItem(current, previous)
-    else statefulLayout.deactivateItem(current)
   }
   for (const list of listsUnder(statefulLayout.stateTree.root)) visitList(list.fullKey)
+  if (!opened) return
+  statefulLayout.activatedItems = activatedBefore
+  internals._explicitActivatedItems = explicitBefore
+  internals._autofocusTarget = autofocusBefore
+  internals.updateState()
 }
 
 /**
