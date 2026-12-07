@@ -75,8 +75,10 @@ runs whatever its revision, and a call without one runs as before.
 When a call would save (`saveForm`, or a write that saves), `before` is the last server copy
 instead of the session data, and `unsavedIncluded` says the session held changes not saved yet,
 which the save carries along. Exactly two changes the form makes when it loads a document are
-hidden, `session.normalizeAdditive(value)`: a missing property it fills with its schema default,
-and an empty list it drops. Anything else the load removed or rewrote (a property the schema
+hidden, `session.normalizeAdditive(value)`: a missing property it fills with its schema's static
+default (a `default`, or the empty value of an always present property, and objects built only
+from those), and an empty list it drops under a property of the schema. Anything else the load
+added, removed or rewrote (a default computed by an expression, a const, a property the schema
 does not allow, a read-only one, an inactive branch's, an empty string, an empty object, a null,
 an empty string replaced by a default) is in the change, since the save stores the form's copy.
 The throwaway form starts from a copy of the session's suggestions and of what counts as

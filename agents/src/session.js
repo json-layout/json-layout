@@ -222,32 +222,82 @@ function baselineOf (data, title) {
 const isPlainObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /**
+ * The state nodes of a form by data path: several nodes share one (a section shows its parent's data).
+ * @param {import('@json-layout/core').StateNode} root
+ * @returns {Map<string, import('@json-layout/core').StateNode[]>}
+ */
+function nodesByDataPath (root) {
+  /** @type {Map<string, import('@json-layout/core').StateNode[]>} */
+  const map = new Map()
+  /** @param {import('@json-layout/core').StateNode} node */
+  const visit = (node) => {
+    const list = map.get(node.dataPath)
+    if (list) list.push(node)
+    else map.set(node.dataPath, [node])
+    for (const child of node.children ?? []) visit(child)
+  }
+  visit(root)
+  return map
+}
+
+/**
+ * Whether the load built `value` at `path` from static defaults only: a schema `default` or the
+ * empty value of an always present property (`layout.defaultData`), with no const, and the same
+ * for what an object or a list built so holds. A default computed by an expression is not.
+ * @param {Map<string, import('@json-layout/core').StateNode[]>} nodes
+ * @param {string} path
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function staticDefault (nodes, path, value) {
+  const here = nodes.get(path) ?? []
+  if (here.some((node) => node.layout.getConstData)) return false
+  const defaulted = here.find((node) => node.layout.getDefaultData?.expr === 'layout.defaultData')
+  const defaultData = defaulted?.layout.defaultData
+  if (isPlainObject(value)) {
+    if (!defaulted && !Object.keys(value).length) return false
+    return Object.entries(value).every(([key, child]) =>
+      (isPlainObject(defaultData) && isDeepStrictEqual(defaultData[key], child)) || staticDefault(nodes, `${path}/${key}`, child))
+  }
+  if (Array.isArray(value)) {
+    if (!defaulted && !value.length) return false
+    return value.every((item, i) =>
+      (Array.isArray(defaultData) && isDeepStrictEqual(defaultData[i], item)) || staticDefault(nodes, `${path}/${i}`, item))
+  }
+  return !!defaulted && isDeepStrictEqual(defaultData, value)
+}
+
+/**
  * `raw` with only two changes taken from `loaded`, the same document once loaded in a form:
- * a property missing from `raw` that the load added (a schema default), and a property whose
- * `raw` value is `[]` that the load dropped. Walks both together, through objects and lists
- * of the same length; anything else stays as `raw` has it.
+ * a property missing from `raw` that the load filled from static defaults, and a property of
+ * the schema whose `raw` value is `[]` that the load dropped. Walks both together, through
+ * objects and lists of the same length; anything else stays as `raw` has it.
  * @param {unknown} raw
  * @param {unknown} loaded
+ * @param {Map<string, import('@json-layout/core').StateNode[]>} nodes - the loaded form's, by data path
+ * @param {string} [path]
  * @returns {unknown}
  */
-function overlayAdditive (raw, loaded) {
+function overlayAdditive (raw, loaded, nodes, path = '') {
   if (Array.isArray(raw) && Array.isArray(loaded)) {
     if (raw.length !== loaded.length) return raw
-    return raw.map((item, i) => overlayAdditive(item, loaded[i]))
+    return raw.map((item, i) => overlayAdditive(item, loaded[i], nodes, `${path}/${i}`))
   }
   if (!isPlainObject(raw) || !isPlainObject(loaded)) return raw
   /** @type {Record<string, unknown>} */
   const out = {}
   for (const [key, value] of Object.entries(raw)) {
+    const childPath = `${path}/${key}`
     if (!(key in loaded)) {
-      if (Array.isArray(value) && value.length === 0) continue
+      // an empty list the form drops, of a property it knows
+      if (Array.isArray(value) && value.length === 0 && nodes.has(childPath)) continue
       out[key] = value
     } else {
-      out[key] = overlayAdditive(value, loaded[key])
+      out[key] = overlayAdditive(value, loaded[key], nodes, childPath)
     }
   }
   for (const [key, value] of Object.entries(loaded)) {
-    if (raw[key] === undefined && value !== undefined) out[key] = value
+    if (raw[key] === undefined && value !== undefined && staticDefault(nodes, `${path}/${key}`, value)) out[key] = value
   }
   return out
 }
@@ -945,11 +995,13 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
 
   /**
    * A document with only the two changes loading it in this session's form makes that a save
-   * does not need to show: a missing property the form fills with its schema default, and an
-   * empty list the form drops. Everything else the load would remove or rewrite (a property
-   * the schema does not allow, a read-only one, an inactive branch's, an empty string, an
-   * empty object, a null, an empty string replaced by a default) stays as it is, so a save
-   * that loses it shows it. Computed on a throwaway form: the session is left as it is.
+   * does not need to show: a missing property the form fills with its schema's static default
+   * (a `default`, or the empty value of an always present property), and an empty list the
+   * form drops under a property of the schema. Everything else the load would add, remove or
+   * rewrite (a default computed by an expression, a const, a property the schema does not
+   * allow, a read-only one, an inactive branch's, an empty string, an empty object, a null, an
+   * empty string replaced by a default) stays as it is, so a save that stores it shows it.
+   * Computed on a throwaway form: the session is left as it is.
    * @param {unknown} value
    * @returns {unknown}
    */
@@ -958,7 +1010,7 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
     const mainTree = this._compiled.skeletonTrees[this._compiled.mainTree]
     const copy = structuredClone(value)
     const throwaway = new StatefulLayout(this._compiled, mainTree, this._layoutOptions(), copy, baselineOf(copy, this.title))
-    return overlayAdditive(structuredClone(value), structuredClone(throwaway.data))
+    return overlayAdditive(structuredClone(value), structuredClone(throwaway.data), nodesByDataPath(throwaway.stateTree.root))
   }
 
   /**

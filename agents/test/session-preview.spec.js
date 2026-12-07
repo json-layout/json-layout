@@ -314,6 +314,41 @@ describe('FormSession.preview of a save, against the server copy as the form hol
     assert.equal(p.after.note, 'dflt')
   })
 
+  it('hides static defaults inside list items, an empty list of a known item property, and a required object built from defaults', async () => {
+    const s = {
+      type: 'object',
+      required: ['o'],
+      properties: {
+        title: { type: 'string' },
+        items: { type: 'array', items: { type: 'object', properties: { a: { type: 'string' }, d: { type: 'string', default: 'x' }, l: { type: 'array', items: { type: 'string' } } } } },
+        o: { type: 'object', properties: { b: { type: 'boolean' }, s: { type: 'string', default: 'd' } } }
+      }
+    }
+    const { session } = await open({ title: 'A', items: [{ a: '1', l: [] }, { a: '2' }] }, { schema: async () => s })
+    const p = await session.preview('form_saveForm')
+    assert.deepEqual(p.before, p.after)
+    assert.equal(p.unsavedIncluded, false)
+  })
+
+  it('shows a missing property filled by a computed default as an addition', async () => {
+    const p = await saveOfUnedited({ slug: { type: 'string', layout: { getDefaultData: 'rootData.title + "-slug"' } } }, { title: 'A' })
+    assert.equal(p.after.slug, 'A-slug')
+  })
+
+  it('shows a missing property filled by a generated default as an addition', async () => {
+    const p = await saveOfUnedited({ id: { type: 'string', layout: { getDefaultData: 'crypto.randomUUID()' } } }, { title: 'A' })
+    assert.equal(typeof p.after.id, 'string')
+  })
+
+  it('shows a missing property filled by a const as an addition', async () => {
+    const p = await saveOfUnedited({ v: { type: 'string', const: 'k' } }, { title: 'A' })
+    assert.equal(p.after.v, 'k')
+  })
+
+  it('shows the removal of an empty list the schema does not know', async () => {
+    await saveOfUnedited({}, { title: 'A', extra: [] }, { additionalProperties: false })
+  })
+
   it('shows the removal of an empty string, an empty object and a null', async () => {
     await saveOfUnedited({ note: { type: 'string' } }, { title: 'A', note: '' })
     await saveOfUnedited({ o: { type: 'object', properties: { a: { type: 'string' } } } }, { title: 'A', o: {} })
