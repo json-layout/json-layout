@@ -273,6 +273,18 @@ export class WebMCP {
   }
 
   /**
+   * Take over what another instance remembers of its form: the data counted as loaded, and
+   * the suggestions it memorized and offered, copied (the other instance is not touched).
+   * For a throwaway instance over a copy of the form, which then judges a write as the
+   * original would: a preview.
+   * @param {WebMCP} other
+   */
+  inheritMemory (other) {
+    this.resetBaseline(other._baseline)
+    this._suggestionsStore.copyFrom(other._suggestionsStore)
+  }
+
+  /**
    * The values of fields whose options come from a remote list that are neither among the
    * suggestions listed for that field nor the value it was loaded with: most likely typed
    * from memory, so a host can hold a save on them. Only what goes through these tools is

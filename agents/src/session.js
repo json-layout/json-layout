@@ -370,6 +370,19 @@ export class FormSession {
    * @returns {Promise<SaveOutcome>}
    */
   async save (options = {}) {
+    this._assertCanSave(options)
+    const layout = /** @type {StatefulLayout} */(this._layout)
+
+    // the document as it stands now, not as it stands when the consumer comes back: an
+    // edit that lands while the save is in flight is not part of what was persisted
+    return this._startSave(layout, layout.data)
+  }
+
+  /**
+   * Throw what `save` throws before it calls the consumer.
+   * @param {{ allowInvalid?: boolean }} [options]
+   */
+  _assertCanSave (options = {}) {
     if (!this._layout) throw sessionError(`"${this.title}" is not open`, 'closed')
     if (typeof this._spec.save !== 'function') {
       throw sessionError(`"${this.title}" is read-only: no save function was provided`, 'readonly')
@@ -381,10 +394,6 @@ export class FormSession {
     if (!this.valid && !allowInvalid) {
       throw sessionError(`"${this.title}" is not valid: fix the reported errors, or allow invalid saves`, 'invalid')
     }
-
-    // the document as it stands now, not as it stands when the consumer comes back: an
-    // edit that lands while the save is in flight is not part of what was persisted
-    return this._startSave(this._layout, this._layout.data)
   }
 
   /**
@@ -737,8 +746,8 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
    * throwaway form over a copy of the data; `saveForm` and `reloadForm` are read off the
    * session and the source. A write that would save is measured against the last server copy,
    * and `unsavedIncluded` says the session held edits that the save would carry along.
-   * Suggestions picked in the session are not known to the throwaway form, so a call by
-   * `suggestionIndex` is refused here.
+   * The throwaway form starts from a copy of the session's memory (suggestions offered, what
+   * counts as loaded), so a call by `suggestionIndex` previews as it would run.
    * @param {string} toolName - the session's tool name, prefix included
    * @param {Record<string, unknown>} [args] - the arguments the real call would get
    * @returns {Promise<FormPreview>}
@@ -752,6 +761,8 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
     const name = toolName.slice(prefix.length)
     const layout = this._layout
     if (name === 'saveForm') {
+      // the real call would refuse: say so rather than describe a save that does not happen
+      this._assertCanSave()
       return { before: structuredClone(layout.savedData), after: structuredClone(layout.data), saves: true, unsavedIncluded: false }
     }
     if (name === 'reloadForm') {
@@ -767,8 +778,8 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
     const data = structuredClone(layout.data)
     const throwaway = new StatefulLayout(this._compiled, mainTree, this._layoutOptions(), data, baselineOf(data, this.title))
     const webmcp = this._buildWebMcp(throwaway)
-    // what the session loaded or saved counts as picked, as it does in the real form
-    webmcp.resetBaseline(layout.savedData)
+    // judges the write as the real form would: what counts as loaded, the suggestions offered
+    webmcp.inheritMemory(this._webmcp)
     const tool = webmcp.getTools().find((t) => t.name === toolName)
     const result = await /** @type {any} */(tool).execute(structuredClone(rest))
     if (result?.isError) {

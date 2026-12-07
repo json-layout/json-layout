@@ -141,3 +141,98 @@ describe('FormSession.preview', () => {
     assert.deepEqual(session.data, data)
   })
 })
+
+describe('FormSession.preview with suggestions from a request', () => {
+  const lineSchema = {
+    type: 'object',
+    properties: {
+      nom: { type: 'string', title: 'Nom' },
+      commune: {
+        type: 'string',
+        title: 'Commune',
+        layout: { getItems: { url: 'http://example.com/communes?q={q}', itemsResults: 'data.results', itemKey: 'item.code', itemTitle: 'item.label' } }
+      }
+    },
+    required: ['nom']
+  }
+  const fetch = async () => ({ results: [{ code: '44109', label: 'Nantes' }, { code: '44190', label: 'Saint-Sébastien-sur-Loire' }] })
+
+  /** @returns {Promise<{ session: FormSession, saved: unknown[] }>} */
+  async function openLine () {
+    /** @type {unknown[]} */
+    const saved = []
+    const session = new FormSession({
+      title: 'line',
+      schema: async () => lineSchema,
+      load: async () => ({ nom: 'Dojo' }),
+      save: async (data) => { saved.push(data); return {} },
+      options: { fetch }
+    })
+    await session.open()
+    return { session, saved }
+  }
+
+  /**
+   * @param {FormSession} session
+   * @param {string} query
+   * @returns {Promise<number>} the index of Saint-Sébastien
+   */
+  async function offer (session, query) {
+    const result = await tool(session, 'getFieldSuggestions').execute({ path: '/commune', query })
+    return Number(result.content[0].text.match(/\[(\d+)\] Saint-Sébastien/)?.[1])
+  }
+
+  it('counts a value offered earlier in the session as picked, even with other unsaved picks', async () => {
+    const { session, saved } = await openLine()
+    const index = await offer(session, 'Sébastien')
+    await tool(session, 'setFieldValue').execute({ path: '/commune', suggestionIndex: index })
+    const p = /** @type {any} */(await session.preview('setFieldValue', { path: '/nom', value: 'Judo club', save: true }))
+    assert.equal(p.saves, true)
+    assert.deepEqual(p.before, { nom: 'Dojo' }, 'the server copy')
+    assert.deepEqual(p.after, { nom: 'Judo club', commune: '44190' })
+    assert.equal(p.unsavedIncluded, true)
+    assert.equal(saved.length, 0)
+  })
+
+  it('counts the value of a suggestion offered earlier as picked when the call writes it', async () => {
+    const { session } = await openLine()
+    await offer(session, 'Sébastien')
+    const p = /** @type {any} */(await session.preview('setFieldValue', { path: '/commune', value: '44190', save: true }))
+    assert.equal(p.saves, true)
+    assert.deepEqual(p.before, { nom: 'Dojo' })
+  })
+
+  it('does not count a value typed from memory as picked', async () => {
+    const { session } = await openLine()
+    const p = await session.preview('setFieldValue', { path: '/commune', value: '44173', save: true })
+    assert.equal(p.saves, false)
+  })
+
+  it('previews a suggestionIndex call and leaves the memorized suggestions as they were', async () => {
+    const { session } = await openLine()
+    const index = await offer(session, 'Sébastien')
+    const p = /** @type {any} */(await session.preview('setFieldValue', { path: '/commune', suggestionIndex: index }))
+    assert.equal(p.after.commune, '44190')
+    assert.equal(/** @type {any} */(session.data).commune, undefined)
+    // still usable by the real call: the preview did not consume the session's suggestions
+    const real = await tool(session, 'setFieldValue').execute({ path: '/commune', suggestionIndex: index })
+    assert.ok(!real.isError, real.content[0].text)
+    assert.equal(/** @type {any} */(session.data).commune, '44190')
+  })
+})
+
+describe('FormSession.preview of saveForm refusals', () => {
+  it('throws on a read-only session', async () => {
+    const { session } = await open({ title: 'A' }, { save: undefined })
+    await assert.rejects(session.preview('form_saveForm'), /read-only/)
+  })
+
+  it('throws on an invalid form unless invalid saves are allowed', async () => {
+    const { session } = await open({ title: 'A' })
+    await tool(session, 'form_setFieldValue').execute({ path: '/title', value: '' })
+    await assert.rejects(session.preview('form_saveForm'), /is not valid/)
+    const lenient = await open({ title: 'A' }, { allowInvalid: true })
+    await tool(lenient.session, 'form_setFieldValue').execute({ path: '/title', value: '' })
+    assert.equal((await lenient.session.preview('form_saveForm')).saves, true)
+  })
+})
