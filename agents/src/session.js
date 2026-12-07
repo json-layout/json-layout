@@ -13,6 +13,7 @@ import { resolveCompiledLayout } from './layout-cache.js'
 
 /** @typedef {import('./types.js').SaveContext} SaveContext */
 /** @typedef {import('./types.js').FormTool} FormTool */
+/** @typedef {import('./types.js').FormPreview} FormPreview */
 /** @typedef {import('./types.js').SessionSpec} SessionSpec */
 /** @typedef {import('./types.js').SessionStatus} SessionStatus */
 /**
@@ -704,17 +705,98 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
   _install (compiled, data) {
     const mainTree = compiled.skeletonTrees[compiled.mainTree]
     const baseline = baselineOf(data, this.title)
-    // server-side there is no typing to debounce, and input is the only arrival mode
-    /** @type {Partial<import('@json-layout/core/state').StatefulLayoutOptions>} */
-    const options = { validateOn: 'input', debounceInputMs: 0, ...this._spec.options }
-    this._layout = new StatefulLayout(compiled, mainTree, options, data, baseline)
-    this._webmcp = new WebMCP(this._layout, {
+    this._layout = new StatefulLayout(compiled, mainTree, this._layoutOptions(), data, baseline)
+    this._webmcp = this._buildWebMcp(this._layout)
+    this._coreTools = new Map(this._webmcp.getTools().map((tool) => [tool.name, tool]))
+  }
+
+  /**
+   * Server-side there is no typing to debounce, and input is the only arrival mode.
+   * @returns {Partial<import('@json-layout/core/state').StatefulLayoutOptions>}
+   */
+  _layoutOptions () {
+    return { validateOn: 'input', debounceInputMs: 0, ...this._spec.options }
+  }
+
+  /**
+   * @param {StatefulLayout} layout
+   * @returns {WebMCP}
+   */
+  _buildWebMcp (layout) {
+    return new WebMCP(layout, {
       dataTitle: this.title,
       prefixName: this._spec.prefixName,
       // edited server-side: there is no person's screen with tabs to open
       screen: false
     })
-    this._coreTools = new Map(this._webmcp.getTools().map((tool) => [tool.name, tool]))
+  }
+
+  /**
+   * What a call of one of the session's tools would change, without making it: the session's
+   * data, its suggestions and picks, and the source stay as they are. A write runs on a
+   * throwaway form over a copy of the data; `saveForm` and `reloadForm` are read off the
+   * session and the source. A write that would save is measured against the last server copy,
+   * and `unsavedIncluded` says the session held edits that the save would carry along.
+   * Suggestions picked in the session are not known to the throwaway form, so a call by
+   * `suggestionIndex` is refused here.
+   * @param {string} toolName - the session's tool name, prefix included
+   * @param {Record<string, unknown>} [args] - the arguments the real call would get
+   * @returns {Promise<FormPreview>}
+   */
+  async preview (toolName, args = {}) {
+    if (!this._layout || !this._compiled || !this._webmcp) throw sessionError(`"${this.title}" is not open`, 'closed')
+    const prefix = this._spec.prefixName ?? ''
+    if (!this.getTools().some((tool) => tool.name === toolName)) {
+      throw sessionError(`"${this.title}" has no tool "${toolName}"`, 'tool')
+    }
+    const name = toolName.slice(prefix.length)
+    const layout = this._layout
+    if (name === 'saveForm') {
+      return { before: structuredClone(layout.savedData), after: structuredClone(layout.data), saves: true, unsavedIncluded: false }
+    }
+    if (name === 'reloadForm') {
+      const loaded = this._spec.load ? unwrapEnvelope(await this._spec.load(), 'data').value : undefined
+      return { before: structuredClone(layout.data), after: structuredClone(loaded), saves: false, unsavedIncluded: false }
+    }
+    if (!WRITE_TOOLS.includes(name)) {
+      throw sessionError(`"${toolName}" does not change the form: nothing to preview`, 'tool')
+    }
+
+    const { save, ...rest } = args
+    const mainTree = this._compiled.skeletonTrees[this._compiled.mainTree]
+    const data = structuredClone(layout.data)
+    const throwaway = new StatefulLayout(this._compiled, mainTree, this._layoutOptions(), data, baselineOf(data, this.title))
+    const webmcp = this._buildWebMcp(throwaway)
+    // what the session loaded or saved counts as picked, as it does in the real form
+    webmcp.resetBaseline(layout.savedData)
+    const tool = webmcp.getTools().find((t) => t.name === toolName)
+    const result = await /** @type {any} */(tool).execute(structuredClone(rest))
+    if (result?.isError) {
+      throw sessionError((result.content ?? []).map((/** @type {any} */ part) => part.text).join(''), 'tool')
+    }
+
+    const saves = this._wouldSave(throwaway, webmcp, save === true || save === 'true')
+    return {
+      before: structuredClone(saves ? layout.savedData : layout.data),
+      after: structuredClone(throwaway.data),
+      saves,
+      unsavedIncluded: saves && this.modified
+    }
+  }
+
+  /**
+   * Whether a write that left the form as `layout` would save, as `_afterWrite` decides.
+   * @param {StatefulLayout} layout - the form once the write ran
+   * @param {WebMCP} webmcp - its tools
+   * @param {boolean} requested - the write passed `save: true`
+   * @returns {boolean}
+   */
+  _wouldSave (layout, webmcp, requested) {
+    if (typeof this._spec.save !== 'function') return false
+    if (this.saveMode === 'auto') return layout.valid
+    if (!requested || this._savePromise) return false
+    if (!layout.valid && !(this._spec.allowInvalid ?? false)) return false
+    return webmcp.unpickedValues().length === 0
   }
 
   /**

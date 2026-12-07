@@ -22,6 +22,19 @@ export interface FormTool {
   execute: (args?: any) => Promise<any>
 }
 
+// what a form tool call would change, from `FormSession.preview`
+export interface FormPreview {
+  // the document the call is measured against: the session's data, or the last server copy
+  // when the call saves
+  before: unknown
+  // the document once the call ran
+  after: unknown
+  // whether the real call would save the document
+  saves: boolean
+  // `before` is the server copy and the session held edits not saved yet, which `after` includes
+  unsavedIncluded: boolean
+}
+
 export type SessionStatus = 'closed' | 'opening' | 'ready' | 'stale' | 'saving' | 'error'
 
 export interface SessionSpec {

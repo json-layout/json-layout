@@ -1,0 +1,143 @@
+import { describe, it } from 'node:test'
+import { strict as assert } from 'node:assert'
+
+import { FormSession } from '../src/index.js'
+
+const schema = {
+  type: 'object',
+  properties: {
+    title: { type: 'string', title: 'Title' },
+    text: { type: 'string', title: 'Text' },
+    items: { type: 'array', title: 'Items', layout: 'list', items: { type: 'string' } }
+  },
+  required: ['title']
+}
+
+/**
+ * @param {unknown} doc - what the source holds first
+ * @param {Partial<import('../src/session.js').SessionSpec>} [overrides]
+ */
+async function open (doc, overrides = {}) {
+  /** @type {unknown[]} */
+  const saved = []
+  let loads = 0
+  const session = new FormSession({
+    title: 'doc',
+    prefixName: 'form_',
+    schema: async () => schema,
+    load: async () => { loads += 1; return structuredClone(loads === 1 ? doc : { ...(/** @type {any} */(doc)), title: 'Changed on the server' }) },
+    save: async (data) => { saved.push(data); return {} },
+    ...overrides
+  })
+  await session.open()
+  return { session, saved, loads: () => loads }
+}
+
+/**
+ * @param {FormSession} session
+ * @param {string} name
+ */
+function tool (session, name) {
+  const found = session.getTools().find((t) => t.name === name)
+  assert.ok(found, `tool ${name} exists`)
+  return found
+}
+
+describe('FormSession.preview', () => {
+  it('returns before and after of setFieldValue and leaves the session untouched', async () => {
+    const { session } = await open({ title: 'A', text: 'one\ntwo', items: ['x'] })
+    const p = await session.preview('form_setFieldValue', { path: '/text', value: 'one\ntwo\nthree' })
+    assert.deepEqual(p.before, { title: 'A', text: 'one\ntwo', items: ['x'] })
+    assert.equal(/** @type {any} */(p.after).text, 'one\ntwo\nthree')
+    assert.equal(p.saves, false)
+    assert.equal(p.unsavedIncluded, false)
+    assert.deepEqual(session.data, { title: 'A', text: 'one\ntwo', items: ['x'] })
+    assert.equal(session.modified, false)
+  })
+
+  it('measures a saving write against the server copy and says it includes unsaved edits', async () => {
+    const { session, saved } = await open({ title: 'A', text: 'one', items: [] })
+    await tool(session, 'form_setFieldValue').execute({ path: '/title', value: 'B' })
+    const p = /** @type {any} */(await session.preview('form_setFieldValue', { path: '/text', value: 'two', save: true }))
+    assert.equal(p.before.title, 'A')
+    assert.equal(p.after.title, 'B')
+    assert.equal(p.after.text, 'two')
+    assert.equal(p.saves, true)
+    assert.equal(p.unsavedIncluded, true)
+    assert.equal(saved.length, 0, 'the spec\'s save function was not called')
+    assert.equal(/** @type {any} */(session.data).text, 'one')
+    assert.equal(session.modified, true)
+  })
+
+  it('does not save a write that leaves the form invalid, even when asked', async () => {
+    const { session } = await open({ title: 'A', text: 'one', items: [] })
+    const p = /** @type {any} */(await session.preview('form_setFieldValue', { path: '/title', value: '', save: true }))
+    assert.equal(p.saves, false)
+    assert.equal(p.before.title, 'A', 'session data, not the server copy')
+    assert.equal(p.unsavedIncluded, false)
+  })
+
+  it('does not save on a read-only session', async () => {
+    const { session } = await open({ title: 'A' }, { save: undefined })
+    const p = await session.preview('form_setFieldValue', { path: '/text', value: 'x', save: true })
+    assert.equal(p.saves, false)
+  })
+
+  it('saves every valid write of an auto-save session', async () => {
+    const { session, saved } = await open({ title: 'A' }, { saveMode: 'auto' })
+    const p = /** @type {any} */(await session.preview('form_setFieldValue', { path: '/text', value: 'x' }))
+    assert.equal(p.saves, true)
+    assert.equal(p.before.text, undefined)
+    assert.equal(p.after.text, 'x')
+    assert.equal(saved.length, 0)
+  })
+
+  it('gives what the real call gives for setData and editArray', async () => {
+    for (const [name, args] of /** @type {Array<[string, any]>} */([
+      ['form_setData', { data: { title: 'C' } }],
+      ['form_editArray', { path: '/items', action: 'add', value: 'y' }]
+    ])) {
+      const a = await open({ title: 'A', text: 'one', items: ['x'] })
+      const b = await open({ title: 'A', text: 'one', items: ['x'] })
+      const p = await a.session.preview(name, structuredClone(args))
+      const real = await tool(b.session, name).execute(structuredClone(args))
+      assert.ok(!real.isError, name)
+      assert.deepEqual(p.after, b.session.data, name)
+      assert.notDeepEqual(p.after, p.before, name)
+    }
+  })
+
+  it('compares the server copy with the session for saveForm', async () => {
+    const { session, saved } = await open({ title: 'A', text: 'one', items: [] })
+    await tool(session, 'form_setFieldValue').execute({ path: '/text', value: 'two' })
+    const p = /** @type {any} */(await session.preview('form_saveForm'))
+    assert.equal(p.before.text, 'one')
+    assert.equal(p.after.text, 'two')
+    assert.equal(p.saves, true)
+    assert.equal(p.unsavedIncluded, false)
+    assert.equal(saved.length, 0)
+  })
+
+  it('reads the source again for reloadForm and leaves the session as it is', async () => {
+    const { session, loads } = await open({ title: 'A', text: 'one', items: [] })
+    await tool(session, 'form_setFieldValue').execute({ path: '/text', value: 'two' })
+    const p = /** @type {any} */(await session.preview('form_reloadForm'))
+    assert.equal(loads(), 2)
+    assert.equal(p.before.text, 'two')
+    assert.equal(p.after.title, 'Changed on the server')
+    assert.equal(p.after.text, 'one')
+    assert.equal(p.saves, false)
+    assert.equal(/** @type {any} */(session.data).title, 'A')
+    assert.equal(/** @type {any} */(session.data).text, 'two')
+    assert.equal(session.modified, true)
+  })
+
+  it('refuses an unknown tool, a read tool and a write the core tool refuses', async () => {
+    const { session } = await open({ title: 'A', text: 'one', items: [] })
+    const data = structuredClone(session.data)
+    await assert.rejects(session.preview('form_nope', {}), /form_nope/)
+    await assert.rejects(session.preview('form_getData', {}), /form_getData/)
+    await assert.rejects(session.preview('form_setFieldValue', { path: '/text' }), /value or suggestionIndex is required/)
+    assert.deepEqual(session.data, data)
+  })
+})

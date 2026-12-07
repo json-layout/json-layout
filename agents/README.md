@@ -43,6 +43,26 @@ save was in flight, the form keeps that edit, and the answer names the changed p
 points to `reloadForm`. Return the document only when it is the document: an
 acknowledgement or a wrapped response is not.
 
+## Previewing a call
+
+`await session.preview(toolName, args)` says what a call of one of the session's write tools
+(`setFieldValue`, `setData`, `editArray`) or of `saveForm` / `reloadForm` would change, without
+making it: the session's data, suggestions and picks, and the source, stay as they are. The
+name is the session's tool name, prefix included. It returns
+`{ before, after, saves, unsavedIncluded }` and throws for an unknown or read-only tool, and
+with the tool's own text when the tool would answer an error.
+
+| Tool | `before` | `after` | `saves` |
+| --- | --- | --- | --- |
+| `setFieldValue`, `setData`, `editArray` | session data | data once the tool ran on a throwaway form | whether the real call would save: `save` asked (always, in `auto`) and the real call would not answer "not saved" |
+| `saveForm` | last server copy | session data | `true` |
+| `reloadForm` | session data | a fresh `load()` | `false` |
+
+When a write would save, `before` is the last server copy instead of the session data, and
+`unsavedIncluded` says the session held edits not saved yet, which the save carries along.
+A call by `suggestionIndex` cannot be previewed: the throwaway form has none of the
+session's suggestions.
+
 ## Creating records
 
 A session with no `load`, or whose `load` returns no document, creates records. After each
