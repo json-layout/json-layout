@@ -866,8 +866,10 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
     // the state the preview is computed on, read at once: the awaits below may see it change
     const revision = this.revision
     const data = structuredClone(layout.data)
-    const savedData = structuredClone(layout.savedData)
-    const modified = this.modified
+    // the server copy as the form holds a document: the defaults the form adds on load are not
+    // changes a save makes
+    const savedData = layout.savedData === undefined ? undefined : this.normalize(layout.savedData)
+    const modified = !isDeepStrictEqual(savedData, data)
     if (name === 'saveForm') {
       // the real call would refuse: say so rather than describe a save that does not happen
       this._assertCanSave()
@@ -902,6 +904,20 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
       unsavedIncluded: saves && modified,
       revision
     }
+  }
+
+  /**
+   * A document as this session's form would hold it once loaded (the defaults it adds, the
+   * empty lists it drops), from a throwaway form: the session is left as it is.
+   * @param {unknown} value
+   * @returns {unknown}
+   */
+  normalize (value) {
+    if (!this._compiled) throw sessionError(`"${this.title}" is not open`, 'closed')
+    const mainTree = this._compiled.skeletonTrees[this._compiled.mainTree]
+    const copy = structuredClone(value)
+    const throwaway = new StatefulLayout(this._compiled, mainTree, this._layoutOptions(), copy, baselineOf(copy, this.title))
+    return structuredClone(throwaway.data)
   }
 
   /**

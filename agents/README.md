@@ -72,8 +72,9 @@ an auto-save session) whose revision is not the session's is refused with nothin
 `the form changed since this call was reviewed; call it again` (`STALE_REVISION`); a draft write
 runs whatever its revision, and a call without one runs as before.
 
-When a call would save (`saveForm`, or a write that saves), `before` is the last server copy
-instead of the session data, and `unsavedIncluded` says the session held edits not saved yet,
+When a call would save (`saveForm`, or a write that saves), `before` is the last server copy, as
+the form holds a document (`session.normalize(value)`: through a throwaway form, with the defaults
+it adds and the empty lists it drops, so they never read as changes), instead of the session data, and `unsavedIncluded` says the session held edits not saved yet,
 which the save carries along.
 The throwaway form starts from a copy of the session's suggestions and of what counts as
 loaded, so a call by `suggestionIndex` previews as it would run.

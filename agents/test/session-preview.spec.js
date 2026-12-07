@@ -119,8 +119,8 @@ describe('FormSession.preview', () => {
   })
 
   it('says no unsaved edits for a saveForm of an unmodified session', async () => {
-    // no empty list: the form drops one when it loads, which counts as a change
-    const { session } = await open({ title: 'A', text: 'one' })
+    // the form drops the empty list when it loads: not an unsaved edit
+    const { session } = await open({ title: 'A', text: 'one', items: [] })
     const p = /** @type {any} */(await session.preview('form_saveForm'))
     assert.equal(p.saves, true)
     assert.equal(p.unsavedIncluded, false)
@@ -226,6 +226,45 @@ describe('FormSession.preview with suggestions from a request', () => {
     const real = await tool(session, 'setFieldValue').execute({ path: '/commune', suggestionIndex: index })
     assert.ok(!real.isError, real.content[0].text)
     assert.equal(/** @type {any} */(session.data).commune, '44190')
+  })
+})
+
+describe('FormSession.preview of a save, against the server copy as the form holds it', () => {
+  const withDefaults = {
+    type: 'object',
+    properties: {
+      title: { type: 'string' },
+      fluid: { type: 'boolean', default: false },
+      tags: { type: 'array', items: { type: 'string' } },
+      blocks: { type: 'array', items: { type: 'object', properties: { type: { type: 'string' }, mb: { type: 'integer', default: 0 } } } }
+    },
+    required: ['title']
+  }
+  const doc = { title: 'A', tags: [], blocks: [{ type: 'text' }] }
+
+  it('an unedited document whose form adds defaults has no change and no unsaved edit', async () => {
+    const { session } = await open(doc, { schema: async () => withDefaults })
+    const p = await session.preview('form_saveForm')
+    assert.deepEqual(p.before, p.after)
+    assert.equal(p.unsavedIncluded, false)
+    const w = await session.preview('form_setFieldValue', { path: '/fluid', value: false, save: true })
+    assert.deepEqual(w.before, w.after)
+    assert.equal(w.unsavedIncluded, false)
+  })
+
+  it('one edit is exactly that change', async () => {
+    const { session } = await open(doc, { schema: async () => withDefaults })
+    await tool(session, 'form_setFieldValue').execute({ path: '/title', value: 'B' })
+    const p = /** @type {any} */(await session.preview('form_saveForm'))
+    assert.deepEqual({ ...p.before, title: 'B' }, p.after)
+    assert.equal(p.unsavedIncluded, true)
+  })
+
+  it('normalize gives a document as the form would hold it, leaving the session as it is', async () => {
+    const { session } = await open(doc, { schema: async () => withDefaults })
+    const revision = session.revision
+    assert.deepEqual(session.normalize(doc), session.data)
+    assert.equal(session.revision, revision)
   })
 })
 
