@@ -257,6 +257,20 @@ export class FormSession {
   /** bumped by every change of the data or of the server copy */
   _changes = 0
 
+  /** the data and server copy objects at the last bump: another one is a change the counter missed */
+  /** @type {unknown} */
+  _seenData
+  /** @type {unknown} */
+  _seenSaved
+
+  /**
+   * The session's calls that change it (writes, saveForm, reloadForm), one at a time: a write
+   * that awaits between its apply and its save (core checks a referential value with a request)
+   * must not let another write land in what it stores.
+   * @type {Promise<unknown>}
+   */
+  _chain = Promise.resolve()
+
   /** @type {import('@json-layout/core').CompiledLayout | undefined} */
   _compiled
 
@@ -327,7 +341,31 @@ export class FormSession {
    * was computed on, is refused when the session has changed since.
    * @returns {string}
    */
-  get revision () { return `${this._instanceId}:${this._changes}` }
+  get revision () {
+    // a change made outside the session's calls (core filling a list from a request) counts too
+    const layout = this._layout
+    if (layout && (layout.data !== this._seenData || layout.savedData !== this._seenSaved)) this._bump()
+    return `${this._instanceId}:${this._changes}`
+  }
+
+  /** Records a change of the data or of the server copy. */
+  _bump () {
+    this._changes += 1
+    this._seenData = this._layout?.data
+    this._seenSaved = this._layout?.savedData
+  }
+
+  /**
+   * Runs `fn` after every call queued before it; a refused or failed call does not hold the next.
+   * @template T
+   * @param {() => Promise<T>} fn
+   * @returns {Promise<T>}
+   */
+  _serial (fn) {
+    const run = this._chain.then(fn)
+    this._chain = run.then(() => {}, () => {})
+    return run
+  }
 
   /** @returns {boolean} */
   get isOpen () { return !!this._layout }
@@ -501,7 +539,7 @@ export class FormSession {
       // what the source now holds is the baseline; this clears the modified markers
       layout.savedData = stored
       // the server copy moved: a call reviewed against the old one is stale
-      if (generation === this._generation && layout === this._layout) this._changes += 1
+      if (generation === this._generation && layout === this._layout) this._bump()
       setStatus('ready')
       if (generation !== this._generation || layout !== this._layout) return { version: this._version }
       // a record being created is done: the next one starts from an empty form, without
@@ -547,7 +585,7 @@ export class FormSession {
    */
   close () {
     this._generation += 1
-    this._changes += 1
+    this._bump()
     this._openPromise = undefined
     // a save still in flight was for the form being dropped: it settles on its own, and
     // must not hold back a save on the form that replaces it
@@ -652,18 +690,24 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
           // a stray `save` is stripped on a session that does not offer it too
           const { save, ...rest } = args ?? {}
           const requested = save === true || save === 'true'
-          // checked and applied with no await between: a write that can store must store
-          // the state its preview was computed on
-          if (canSave && (requested || auto) && this._isStale(options)) return staleResult()
-          this._changes += 1
-          let result
-          try {
-            result = await current.execute(args ? rest : args)
-          } finally {
-            this._changes += 1
-          }
-          if (result?.isError || !canSave) return result
-          return appendLines(result, await this._afterWrite(requested))
+          // One write at a time, from the revision check to the save's snapshot: a write that
+          // can store stores the state its preview was computed on, nothing landed since.
+          const { result, saving } = await this._serial(async () => {
+            if (canSave && (requested || auto) && this._isStale(options)) return { result: staleResult() }
+            this._bump()
+            /** @type {any} */
+            let result
+            try {
+              result = await current.execute(args ? rest : args)
+            } finally {
+              this._bump()
+            }
+            if (result?.isError || !canSave) return { result }
+            // started here, so its snapshot is taken in turn; awaited out of turn
+            return { result, saving: this._afterWrite(requested) }
+          })
+          if (!saving) return result
+          return appendLines(result, await saving)
         }
       }
     }))
@@ -676,10 +720,19 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
             description: `Save the "${title}" form: persist the data currently in it through the session's save function. Refuses while the form is invalid. On a version conflict, reload first.`,
             inputSchema: { type: 'object', properties: {} },
             execute: async (/** @type {any} */ _args, /** @type {CallOptions} */ options = {}) => {
-              if (this._isStale(options)) return staleResult()
-              try {
+              // in turn with the writes, up to the save's snapshot
+              const turn = await this._serial(async () => {
+                if (this._isStale(options)) return { refused: staleResult() }
                 const unpicked = this._webmcp?.unpickedValues() ?? []
-                const result = await this.save()
+                const saving = this.save()
+                // awaited below, once out of turn
+                saving.catch(() => {})
+                return { unpicked, saving }
+              })
+              if ('refused' in turn) return turn.refused
+              try {
+                const { unpicked } = turn
+                const result = await turn.saving
                 const suffix = result.version === undefined ? '' : ` (version ${String(result.version)})`
                 const lines = [`Saved "${title}"${suffix}${emptiedPhrase(result)}${serverChangedPhrase(result, prefix)}.`]
                 if (unpicked.length) lines.push(`warning: ${unpickedPhrase(unpicked)}; saved anyway`)
@@ -695,7 +748,8 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
         inputSchema: { type: 'object', properties: {} },
         execute: async () => {
           try {
-            await this.reload()
+            // in turn with the writes: a write must not land in a form being replaced
+            await this._serial(() => this.reload())
             return { content: [{ type: 'text', text: `Reloaded "${title}" from its source; local changes were discarded.` }] }
           } catch (err) {
             return { content: [{ type: 'text', text: `Error: ${message(err)}` }], isError: true }
@@ -760,7 +814,7 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
     const mainTree = compiled.skeletonTrees[compiled.mainTree]
     const baseline = baselineOf(data, this.title)
     this._layout = new StatefulLayout(compiled, mainTree, this._layoutOptions(), data, baseline)
-    this._changes += 1
+    this._bump()
     this._webmcp = this._buildWebMcp(this._layout)
     this._coreTools = new Map(this._webmcp.getTools().map((tool) => [tool.name, tool]))
   }

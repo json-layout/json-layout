@@ -231,6 +231,29 @@ describe('FormSession.preview with suggestions from a request', () => {
 
 describe('FormSession.revision', () => {
   const STALE = 'the form changed since this call was reviewed; call it again'
+  const REF = { ref: { type: 'string', layout: { getItems: { url: 'http://example.test/items' } } } }
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+  /**
+   * A session whose remote item requests wait until released.
+   * @param {Record<string, any>} properties - added to a title field
+   */
+  async function openRemote (properties) {
+    /** @type {(() => void)[]} */
+    const releases = []
+    /** @type {unknown[]} */
+    const saved = []
+    const session = new FormSession({
+      title: 'doc',
+      prefixName: 'form_',
+      schema: async () => ({ type: 'object', properties: { title: { type: 'string' }, ...properties } }),
+      load: async () => ({ title: 'A' }),
+      save: async (data) => { saved.push(structuredClone(data)); return {} },
+      options: { fetch: async () => { await new Promise((resolve) => { releases.push(() => resolve(undefined)) }); return [{ value: 'x', title: 'x' }] } }
+    })
+    await session.open()
+    return { session, saved, release: () => releases.splice(0).forEach((r) => r()), pending: () => releases.length }
+  }
 
   it('changes with the data and the server copy, not with a preview or a read', async () => {
     const { session } = await open({ title: 'A', text: 'one' })
@@ -239,6 +262,7 @@ describe('FormSession.revision', () => {
     const p = await session.preview('form_setFieldValue', { path: '/text', value: 'two' })
     assert.equal(p.revision, r0)
     await tool(session, 'form_getData').execute({})
+    await tool(session, 'form_describeState').execute({})
     assert.equal(session.revision, r0)
     await tool(session, 'form_setFieldValue').execute({ path: '/text', value: 'two' })
     const r1 = session.revision
@@ -248,6 +272,86 @@ describe('FormSession.revision', () => {
     assert.notEqual(r2, r1)
     await tool(session, 'form_reloadForm').execute({})
     assert.notEqual(session.revision, r2)
+  })
+
+  it('is changed by each write tool and by a create session emptying its form', async () => {
+    const { session } = await open({ title: 'A', text: 'one', items: [] })
+    for (const [name, args] of /** @type {[string, any][]} */([
+      ['form_setFieldValue', { path: '/text', value: 'two' }],
+      ['form_setData', { data: { text: 'three' } }],
+      ['form_editArray', { path: '/items', action: 'add', value: 'y' }]
+    ])) {
+      const before = session.revision
+      const r = await tool(session, name).execute(args)
+      assert.ok(!r.isError, r.content[0].text)
+      assert.notEqual(session.revision, before, name)
+    }
+    const create = await open(undefined, { load: undefined })
+    await tool(create.session, 'form_setFieldValue').execute({ path: '/title', value: 'New' })
+    const before = create.session.revision
+    const saved = await tool(create.session, 'form_saveForm').execute({})
+    assert.ok(!saved.isError, saved.content[0].text)
+    assert.equal(/** @type {any} */(create.session.data)?.title, undefined, 'emptied')
+    assert.notEqual(create.session.revision, before)
+  })
+
+  it('is changed by an asynchronous fill of the form after a preview', async () => {
+    const { session, release } = await openRemote({ list: { type: 'array', items: { type: 'object', properties: { value: { type: 'string' } } }, layout: { comp: 'list', getItems: { url: 'http://example.test/items', itemValue: 'item' } } } })
+    const { revision } = await session.preview('form_setFieldValue', { path: '/title', value: 'B', save: true })
+    release()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.ok(Array.isArray(/** @type {any} */(session.data).list), 'the list was filled')
+    assert.notEqual(session.revision, revision)
+    const r = await tool(session, 'form_setFieldValue').execute({ path: '/title', value: 'B', save: true }, { revision })
+    assert.equal(r.content[0].text, STALE)
+  })
+
+  it('a draft landing while a reviewed save waits on a request runs after the save, which stores what was previewed', async () => {
+    const { session, saved, release, pending } = await openRemote(REF)
+    const previewing = session.preview('form_setFieldValue', { path: '/ref', value: 'x', save: true })
+    await settle()
+    release()
+    const p = await previewing
+    const storing = tool(session, 'form_setFieldValue').execute({ path: '/ref', value: 'x', save: true }, { revision: p.revision })
+    await settle()
+    assert.equal(pending(), 1, 'the storing call waits on its request')
+    const draft = tool(session, 'form_setFieldValue').execute({ path: '/title', value: 'UNREVIEWED' })
+    await settle()
+    release()
+    const r = await storing
+    assert.ok(!r.isError, r.content[0].text)
+    await draft
+    assert.deepEqual(saved, [p.after])
+    assert.equal(/** @type {any} */(session.data).title, 'UNREVIEWED')
+  })
+
+  it('a reviewed save queued behind a draft still waiting is refused', async () => {
+    const { session, saved, release, pending } = await openRemote(REF)
+    const { revision } = await session.preview('form_setFieldValue', { path: '/title', value: 'B', save: true })
+    const draft = tool(session, 'form_setFieldValue').execute({ path: '/ref', value: 'x' })
+    await settle()
+    assert.equal(pending(), 1, 'the draft waits on its request')
+    const storing = tool(session, 'form_setFieldValue').execute({ path: '/title', value: 'B', save: true }, { revision })
+    await settle()
+    release()
+    await draft
+    const r = await storing
+    assert.equal(r.isError, true)
+    assert.equal(r.content[0].text, STALE)
+    assert.deepEqual(saved, [])
+  })
+
+  it('a call refused or failing does not hold the calls after it', async () => {
+    const { session } = await open({ title: 'A' })
+    const stale = session.revision
+    await tool(session, 'form_setFieldValue').execute({ path: '/title', value: 'B' })
+    const refused = tool(session, 'form_saveForm').execute({}, { revision: stale })
+    const failing = tool(session, 'form_setFieldValue').execute({ path: '/nope/deep', value: 1 })
+    const next = tool(session, 'form_setFieldValue').execute({ path: '/title', value: 'C' })
+    assert.equal((await refused).isError, true)
+    await failing
+    assert.ok(!(await next).isError)
+    assert.equal(/** @type {any} */(session.data).title, 'C')
   })
 
   it('is never shared by two sessions', async () => {
