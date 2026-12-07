@@ -85,6 +85,15 @@ function warningLines (lines) {
 }
 
 /**
+ * The keys a write filled the way the form fills a new item, so the data read back is no surprise.
+ * @param {string[]} paths
+ * @returns {string}
+ */
+function generatedLine (paths) {
+  return `generated as the form does for a new item: ${paths.join(', ')}`
+}
+
+/**
  * The fields an editArray answer looks at for unpicked values: inside the list, only the
  * item added (a removal or a move shifts the paths of values already there, which a
  * comparison by path would take for new ones); outside it, any field whose list the edit
@@ -507,7 +516,7 @@ export class WebMCP {
             const stored = result.written.length ? `stored ${result.written.length} key(s): ${result.written.join(', ')}` : ''
             // what was not stored first: read after "valid, no errors", a save went ahead
             // with blocks that had lost their text
-            const text = [...notStoredLines(result.droppedPaths, result.unknownPaths), formatMutationResult(result.valid, result.errors), ...(stored ? [stored] : []), ...(result.coerced ? [`coerced: ${result.coerced.join('; ')}`] : []), ...(visibilityInfo ? [visibilityInfo] : []), ...warnings].join('\n')
+            const text = [...notStoredLines(result.droppedPaths, result.unknownPaths), formatMutationResult(result.valid, result.errors), ...(stored ? [stored] : []), ...(result.coerced ? [`coerced: ${result.coerced.join('; ')}`] : []), ...(result.generated ? [generatedLine(result.generated)] : []), ...(visibilityInfo ? [visibilityInfo] : []), ...warnings].join('\n')
             return {
               content: [{ type: 'text', text }]
             }
@@ -690,7 +699,7 @@ export class WebMCP {
             if (this._screen) actionInfo += revealWritten(this._statefulLayout, /** @type {string} */(args.path))
             const notStored = notStoredLines(result.droppedPaths, result.unknownPaths)
             return {
-              content: [{ type: 'text', text: (notStored.length ? notStored.join('\n') + '\n' : '') + formatMutationResult(result.valid, result.errors, actionInfo, result.otherErrors, result.elsewhere) + coercedLine(result.coerced) + warningLines(await this._checkedUnpickedWarnings(referentialBefore, editArrayEligible(listPath, args.action === 'add' ? result.index : undefined))) + (result.items ? `\nThe list now:\n${result.items.join('\n')}` : '') }]
+              content: [{ type: 'text', text: (notStored.length ? notStored.join('\n') + '\n' : '') + formatMutationResult(result.valid, result.errors, actionInfo, result.otherErrors, result.elsewhere) + coercedLine(result.coerced) + (result.generated ? `\n${generatedLine(result.generated)}` : '') + warningLines(await this._checkedUnpickedWarnings(referentialBefore, editArrayEligible(listPath, args.action === 'add' ? result.index : undefined))) + (result.items ? `\nThe list now:\n${result.items.join('\n')}` : '') }]
             }
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err)

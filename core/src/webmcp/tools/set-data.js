@@ -6,6 +6,7 @@ import { collectErrors } from '../errors.js'
 import { visibilitySnapshot, diffVisibility } from '../project.js'
 import { coerceDataForTree } from '../coerce.js'
 import { assertNoStructuralKey } from '../resolve.js'
+import { fillGeneratedKeys, applyWrittenItemsDefaults } from '../generated-defaults.js'
 
 export const inputSchema = {
   type: 'object',
@@ -126,7 +127,7 @@ function deepMerge (target, source) {
 /**
  * @param {import('../../state/index.js').StatefulLayout} statefulLayout
  * @param {{ data: unknown, merge?: boolean }} args
- * @returns {{ valid: boolean, written: string[], removed: string[], unknownPaths: string[], droppedPaths: string[], coerced?: string[], visibility?: { revealed: string[], hidden: string[] }, errors: Array<{path: string, message: string}> }}
+ * @returns {{ valid: boolean, written: string[], removed: string[], unknownPaths: string[], droppedPaths: string[], coerced?: string[], generated?: string[], visibility?: { revealed: string[], hidden: string[] }, errors: Array<{path: string, message: string}> }}
  */
 export function execute (statefulLayout, args) {
   const current = statefulLayout.data
@@ -172,6 +173,11 @@ export function execute (statefulLayout, args) {
   // section that nothing else in the answer would mention.
   const visibleBefore = visibilitySnapshot(statefulLayout.stateTree.root)
   statefulLayout.inputData(next)
+  // the keys the form generates for an item it creates (a uuid), in the items this write made
+  const generated = fillGeneratedKeys(statefulLayout, current)
+  if (generated.filled.length) statefulLayout.data = generated.data
+  // and the defaults of their fields, as the form gives an item it creates
+  applyWrittenItemsDefaults(statefulLayout, current)
 
   // Computed after applying the data so the tree reflects it: a key that activates a
   // oneOf branch is only hydrated once written, and flagging it before would cry wolf.
@@ -197,6 +203,7 @@ export function execute (statefulLayout, args) {
     unknownPaths: orphans.unknown,
     droppedPaths: orphans.dropped,
     ...(coerced.length ? { coerced } : {}),
+    ...(generated.filled.length ? { generated: generated.filled } : {}),
     ...(visibility.revealed.length || visibility.hidden.length ? { visibility } : {}),
     errors: collectErrors(statefulLayout)
   }

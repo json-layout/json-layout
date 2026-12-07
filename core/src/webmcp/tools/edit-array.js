@@ -9,6 +9,7 @@ import { coerceForNode } from '../coerce.js'
 import { resolveNodeSchema } from '../schema.js'
 import { resolveNode, resolveNodeForEdit, nodeNotFoundError, assertNoStructuralKey, assertItemGuard, enclosingItemPath, ITEM_GUARD_DESCRIPTION } from '../resolve.js'
 import { collectDataPaths, findOrphanPaths } from './set-data.js'
+import { fillGeneratedKeys, valueAt } from '../generated-defaults.js'
 
 export const inputSchema = {
   type: 'object',
@@ -86,7 +87,7 @@ function assertKnownVariant (statefulLayout, listNode, value) {
  * @param {import('../variants-memo.js').VariantsMemo} [variantsMemo] - a new item of a
  * recursive schema carries the same union as the item that contains it; the memo keeps the
  * response from printing it again
- * @returns {{ valid: boolean, itemCount: number, index: number, moved?: 'same', itemMarkdown?: string, removed?: string, items?: string[], errors: Array<{path: string, message: string}>, otherErrors: number, elsewhere?: Array<{path: string, message: string}>, coerced?: string[], unknownPaths?: string[], droppedPaths?: string[] }}
+ * @returns {{ valid: boolean, itemCount: number, index: number, moved?: 'same', itemMarkdown?: string, removed?: string, items?: string[], errors: Array<{path: string, message: string}>, otherErrors: number, elsewhere?: Array<{path: string, message: string}>, coerced?: string[], generated?: string[], unknownPaths?: string[], droppedPaths?: string[] }}
  */
 export function execute (statefulLayout, args, variantsMemo) {
   const node = resolveNodeForEdit(statefulLayout, args.path)
@@ -166,6 +167,20 @@ export function execute (statefulLayout, args, variantsMemo) {
   statefulLayout.input(node, currentData)
   if (listOfValues) return valuesResult(statefulLayout, node, args.path, currentData, index, coerced, removed)
 
+  // an item added whole gets the keys the form generates for a new one (a uuid): its own
+  // default data is not applied to an item that is not empty. Before the activation below,
+  // which a second input of the list would drop.
+  /** @type {string[]|undefined} */
+  let generated
+  if (args.action === 'add') {
+    const listNode = resolveNode(statefulLayout.stateTree.root, args.path)
+    const filled = listNode && fillGeneratedKeys(statefulLayout, undefined, listNode, (item) => item.parentFullKey === listNode.fullKey && item.key === index)
+    if (listNode && filled?.filled.length) {
+      statefulLayout.input(listNode, valueAt(filled.data, listNode.dataPath))
+      generated = filled.filled
+    }
+  }
+
   // the list components only hydrate the editable children of an item when it is activated,
   // the same activation is applied here so that the agent can fill the new item
   const listEditMode = /** @type {Record<string, unknown>} */(node.layout).listEditMode
@@ -199,7 +214,7 @@ export function execute (statefulLayout, args, variantsMemo) {
     ? findOrphanPaths(args.value, statefulLayout.data, collectDataPaths(statefulLayout.stateTree.root), `${listNode.dataPath}/${index}`)
     : { unknown: [], dropped: [] }
 
-  /** @type {{ valid: boolean, itemCount: number, index: number, moved?: 'same', itemMarkdown?: string, removed?: string, items?: string[], coerced?: string[], errors: Array<{path: string, message: string}>, otherErrors: number, elsewhere?: Array<{path: string, message: string}>, unknownPaths?: string[], droppedPaths?: string[] }} */
+  /** @type {{ valid: boolean, itemCount: number, index: number, moved?: 'same', itemMarkdown?: string, removed?: string, items?: string[], coerced?: string[], generated?: string[], errors: Array<{path: string, message: string}>, otherErrors: number, elsewhere?: Array<{path: string, message: string}>, unknownPaths?: string[], droppedPaths?: string[] }} */
   const result = {
     valid: statefulLayout.valid,
     itemCount: currentData.length,
@@ -210,6 +225,7 @@ export function execute (statefulLayout, args, variantsMemo) {
     otherErrors,
     ...(elsewhere ? { elsewhere } : {}),
     ...(coerced ? { coerced } : {}),
+    ...(generated ? { generated } : {}),
     ...(removed ? { removed } : {}),
     ...(orphans.unknown.length ? { unknownPaths: orphans.unknown } : {}),
     ...(orphans.dropped.length ? { droppedPaths: orphans.dropped } : {})
