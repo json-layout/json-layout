@@ -122,6 +122,17 @@ describe('webmcp fields holding several values picked from suggestions', () => {
     assert.match(removed, /DEP/, removed)
   })
 
+  it('should refuse to add no value to a multi-value field, and say how to pick one', async () => {
+    // an empty list item makes sense in a list of forms, not in a list of values: it stored undefined
+    const { tools, layout } = form({ filter: { values: ['COM'] } })
+    const answer = await run(tools, 'editArray', { path: '/filter/values', action: 'add' })
+    assert.match(answer, /^Error/, answer)
+    assert.match(answer, /getFieldSuggestions/, answer)
+    assert.match(answer, /suggestionIndex/, answer)
+    assert.match(answer, /value/, answer)
+    assert.deepEqual(/** @type {any} */(layout.data).filter.values, ['COM'])
+  })
+
   it('should name the paths whose suggestions are memorized when a pick names another one', async () => {
     const { tools } = form()
     await run(tools, 'getFieldSuggestions', { path: '/datasets' })

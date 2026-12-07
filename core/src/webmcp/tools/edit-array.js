@@ -111,6 +111,10 @@ export function execute (statefulLayout, args, variantsMemo) {
   let removed
 
   if (args.action === 'add') {
+    // a list of forms starts an item empty and fills it, a list of values has no item to fill
+    if (listOfValues && args.value === undefined) {
+      throw new Error(`${args.path} holds a list of values, and an add with no "value" would store an empty one; nothing was written. Pick a value with getFieldSuggestions then setFieldValue with its suggestionIndex (each pick is added to the list), or give the value to add as "value"`)
+    }
     assertNoStructuralKey(args.value, 'value')
     assertKnownVariant(statefulLayout, node, args.value)
     if (args.item !== undefined) {
