@@ -18,8 +18,16 @@ export interface FormTool {
   description: string
   // JSON Schema of the accepted arguments
   inputSchema?: object
-  // returns an MCP-shaped tool result
-  execute: (args?: any) => Promise<any>
+  // returns an MCP-shaped tool result; `options` travel outside the arguments
+  execute: (args?: any, options?: CallOptions) => Promise<any>
+}
+
+// what a tool call of a session carries besides its arguments, which the model never sets
+export interface CallOptions {
+  // the session revision the call's preview was computed on: a call that can store (save
+  // requested, saveForm, any write of an auto-save session) is refused, nothing applied,
+  // when the session's revision is another
+  revision?: string
 }
 
 // what a form tool call would change, from `FormSession.preview`
@@ -33,6 +41,8 @@ export interface FormPreview {
   saves: boolean
   // `before` is the server copy and the session held edits not saved yet, which `after` includes
   unsavedIncluded: boolean
+  // the session revision the preview was computed on, to give back with the call it approves
+  revision: string
 }
 
 export type SessionStatus = 'closed' | 'opening' | 'ready' | 'stale' | 'saving' | 'error'

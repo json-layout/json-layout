@@ -58,6 +58,14 @@ with the tool's own text when the tool would answer an error.
 | `saveForm` | last server copy | session data | `true`; throws what the real call would refuse (read-only session, invalid form) |
 | `reloadForm` | session data | a fresh `load()` | `false` |
 
+The result also carries `revision`, the session's `revision` the preview was computed on: an opaque
+token, unique to the session instance, that changes with every write, reload and completed save,
+never with a read or a preview. Give it back with the call the preview approved:
+`tool.execute(args, { revision })`. A call that can store (`save` asked, `saveForm`, any write of
+an auto-save session) whose revision is not the session's is refused with nothing applied,
+`the form changed since this call was reviewed; call it again` (`STALE_REVISION`); a draft write
+runs whatever its revision, and a call without one runs as before.
+
 When a call would save (`saveForm`, or a write that saves), `before` is the last server copy
 instead of the session data, and `unsavedIncluded` says the session held edits not saved yet,
 which the save carries along.

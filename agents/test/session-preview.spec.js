@@ -229,6 +229,74 @@ describe('FormSession.preview with suggestions from a request', () => {
   })
 })
 
+describe('FormSession.revision', () => {
+  const STALE = 'the form changed since this call was reviewed; call it again'
+
+  it('changes with the data and the server copy, not with a preview or a read', async () => {
+    const { session } = await open({ title: 'A', text: 'one' })
+    const r0 = session.revision
+    assert.equal(typeof r0, 'string')
+    const p = await session.preview('form_setFieldValue', { path: '/text', value: 'two' })
+    assert.equal(p.revision, r0)
+    await tool(session, 'form_getData').execute({})
+    assert.equal(session.revision, r0)
+    await tool(session, 'form_setFieldValue').execute({ path: '/text', value: 'two' })
+    const r1 = session.revision
+    assert.notEqual(r1, r0)
+    await tool(session, 'form_saveForm').execute({})
+    const r2 = session.revision
+    assert.notEqual(r2, r1)
+    await tool(session, 'form_reloadForm').execute({})
+    assert.notEqual(session.revision, r2)
+  })
+
+  it('is never shared by two sessions', async () => {
+    const a = await open({ title: 'A' })
+    const b = await open({ title: 'A' })
+    assert.notEqual(a.session.revision, b.session.revision)
+  })
+
+  it('refuses a saving write on a stale revision, applying nothing', async () => {
+    const { session, saved } = await open({ title: 'A', text: 'one' })
+    const { revision } = await session.preview('form_setFieldValue', { path: '/text', value: 'two', save: true })
+    await tool(session, 'form_setFieldValue').execute({ path: '/title', value: 'B' })
+    const r = await tool(session, 'form_setFieldValue').execute({ path: '/text', value: 'two', save: true }, { revision })
+    assert.equal(r.isError, true)
+    assert.equal(r.content[0].text, STALE)
+    assert.equal(/** @type {any} */(session.data).text, 'one')
+    assert.equal(saved.length, 0)
+    const save = await tool(session, 'form_saveForm').execute({}, { revision })
+    assert.equal(save.isError, true)
+    assert.equal(save.content[0].text, STALE)
+    assert.equal(saved.length, 0)
+  })
+
+  it('refuses any write of an auto-save session on a stale revision', async () => {
+    const { session, saved } = await open({ title: 'A' }, { saveMode: 'auto' })
+    const stale = session.revision
+    await tool(session, 'form_setFieldValue').execute({ path: '/title', value: 'B' })
+    const r = await tool(session, 'form_setFieldValue').execute({ path: '/title', value: 'C' }, { revision: stale })
+    assert.equal(r.isError, true)
+    assert.equal(/** @type {any} */(session.data).title, 'B')
+    assert.equal(saved.length, 1)
+  })
+
+  it('runs a draft write on a stale revision, and a call with the current one or none', async () => {
+    const { session, saved } = await open({ title: 'A', text: 'one' })
+    const stale = session.revision
+    await tool(session, 'form_setFieldValue').execute({ path: '/title', value: 'B' })
+    const draft = await tool(session, 'form_setFieldValue').execute({ path: '/text', value: 'two' }, { revision: stale })
+    assert.ok(!draft.isError)
+    assert.equal(/** @type {any} */(session.data).text, 'two')
+    const current = await tool(session, 'form_saveForm').execute({}, { revision: session.revision })
+    assert.ok(!current.isError, current.content[0].text)
+    assert.equal(saved.length, 1)
+    const none = await tool(session, 'form_setFieldValue').execute({ path: '/text', value: 'three', save: true })
+    assert.ok(!none.isError)
+    assert.equal(saved.length, 2)
+  })
+})
+
 describe('FormSession.preview of saveForm refusals', () => {
   it('throws on a read-only session', async () => {
     const { session } = await open({ title: 'A' }, { save: undefined })

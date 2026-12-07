@@ -3,6 +3,7 @@
  * tools, save. The consumer supplies the I/O; the session supplies the form.
  */
 
+import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 
 import { StatefulLayout } from '@json-layout/core/state'
@@ -25,6 +26,13 @@ import { resolveCompiledLayout } from './layout-cache.js'
  * @property {unknown} [serverCopy] - the server's copy, which the answer reads the changed values from
  * @property {boolean} [serverCopyPending] - an edit landed during the save, so the form kept it and not the server's copy
  */
+
+/** @typedef {import('./types.js').CallOptions} CallOptions */
+
+/** The refusal of a call that can store, made on a session changed since its preview. */
+export const STALE_REVISION = 'the form changed since this call was reviewed; call it again'
+
+const staleResult = () => ({ content: [{ type: 'text', text: STALE_REVISION }], isError: true })
 
 /**
  * How a session persists its document: `explicit`, only when the agent asks (`saveForm`, or
@@ -243,6 +251,12 @@ export class FormSession {
   /** @type {FormTool[] | undefined} */
   _tools
 
+  /** unique to this instance, so two sessions never share a revision */
+  _instanceId = randomUUID()
+
+  /** bumped by every change of the data or of the server copy */
+  _changes = 0
+
   /** @type {import('@json-layout/core').CompiledLayout | undefined} */
   _compiled
 
@@ -306,6 +320,14 @@ export class FormSession {
 
   /** @returns {unknown} */
   get version () { return this._version }
+
+  /**
+   * An opaque token of the session's state: it changes with every write, reload and completed
+   * save, never with a read or a preview. A call that can store, given the revision its preview
+   * was computed on, is refused when the session has changed since.
+   * @returns {string}
+   */
+  get revision () { return `${this._instanceId}:${this._changes}` }
 
   /** @returns {boolean} */
   get isOpen () { return !!this._layout }
@@ -478,6 +500,8 @@ export class FormSession {
       const stored = serverCopy ? serverCopy.data : snapshot
       // what the source now holds is the baseline; this clears the modified markers
       layout.savedData = stored
+      // the server copy moved: a call reviewed against the old one is stale
+      if (generation === this._generation && layout === this._layout) this._changes += 1
       setStatus('ready')
       if (generation !== this._generation || layout !== this._layout) return { version: this._version }
       // a record being created is done: the next one starts from an empty form, without
@@ -523,6 +547,7 @@ export class FormSession {
    */
   close () {
     this._generation += 1
+    this._changes += 1
     this._openPromise = undefined
     // a save still in flight was for the form being dropped: it settles on its own, and
     // must not hold back a save on the form that replaces it
@@ -618,7 +643,7 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
               }
             }
           : inputSchema,
-        execute: async (/** @type {any} */ args) => {
+        execute: async (/** @type {any} */ args, /** @type {CallOptions} */ options = {}) => {
           const current = this._coreTools?.get(tool.name)
           if (!current) {
             return { content: [{ type: 'text', text: `Error: "${title}" is not open` }], isError: true }
@@ -626,9 +651,19 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
           if (!writes) return current.execute(args)
           // a stray `save` is stripped on a session that does not offer it too
           const { save, ...rest } = args ?? {}
-          const result = await current.execute(args ? rest : args)
+          const requested = save === true || save === 'true'
+          // checked and applied with no await between: a write that can store must store
+          // the state its preview was computed on
+          if (canSave && (requested || auto) && this._isStale(options)) return staleResult()
+          this._changes += 1
+          let result
+          try {
+            result = await current.execute(args ? rest : args)
+          } finally {
+            this._changes += 1
+          }
           if (result?.isError || !canSave) return result
-          return appendLines(result, await this._afterWrite(save === true || save === 'true'))
+          return appendLines(result, await this._afterWrite(requested))
         }
       }
     }))
@@ -640,7 +675,8 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
             name: `${prefix}saveForm`,
             description: `Save the "${title}" form: persist the data currently in it through the session's save function. Refuses while the form is invalid. On a version conflict, reload first.`,
             inputSchema: { type: 'object', properties: {} },
-            execute: async () => {
+            execute: async (/** @type {any} */ _args, /** @type {CallOptions} */ options = {}) => {
+              if (this._isStale(options)) return staleResult()
               try {
                 const unpicked = this._webmcp?.unpickedValues() ?? []
                 const result = await this.save()
@@ -667,6 +703,15 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
         }
       }
     ]
+  }
+
+  /**
+   * Whether a call carries a revision other than the session's. A call without one is never stale.
+   * @param {CallOptions} [options]
+   * @returns {boolean}
+   */
+  _isStale (options) {
+    return typeof options?.revision === 'string' && options.revision !== this.revision
   }
 
   /**
@@ -715,6 +760,7 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
     const mainTree = compiled.skeletonTrees[compiled.mainTree]
     const baseline = baselineOf(data, this.title)
     this._layout = new StatefulLayout(compiled, mainTree, this._layoutOptions(), data, baseline)
+    this._changes += 1
     this._webmcp = this._buildWebMcp(this._layout)
     this._coreTools = new Map(this._webmcp.getTools().map((tool) => [tool.name, tool]))
   }
@@ -760,14 +806,19 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
     }
     const name = toolName.slice(prefix.length)
     const layout = this._layout
+    // the state the preview is computed on, read at once: the awaits below may see it change
+    const revision = this.revision
+    const data = structuredClone(layout.data)
+    const savedData = structuredClone(layout.savedData)
+    const modified = this.modified
     if (name === 'saveForm') {
       // the real call would refuse: say so rather than describe a save that does not happen
       this._assertCanSave()
-      return { before: structuredClone(layout.savedData), after: structuredClone(layout.data), saves: true, unsavedIncluded: this.modified }
+      return { before: savedData, after: data, saves: true, unsavedIncluded: modified, revision }
     }
     if (name === 'reloadForm') {
       const loaded = this._spec.load ? unwrapEnvelope(await this._spec.load(), 'data').value : undefined
-      return { before: structuredClone(layout.data), after: structuredClone(loaded), saves: false, unsavedIncluded: false }
+      return { before: data, after: structuredClone(loaded), saves: false, unsavedIncluded: false, revision }
     }
     if (!WRITE_TOOLS.includes(name)) {
       throw sessionError(`"${toolName}" does not change the form: nothing to preview`, 'tool')
@@ -775,7 +826,7 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
 
     const { save, ...rest } = args
     const mainTree = this._compiled.skeletonTrees[this._compiled.mainTree]
-    const data = structuredClone(layout.data)
+    const before = structuredClone(data)
     const throwaway = new StatefulLayout(this._compiled, mainTree, this._layoutOptions(), data, baselineOf(data, this.title))
     const webmcp = this._buildWebMcp(throwaway)
     // judges the write as the real form would: what counts as loaded, the suggestions offered
@@ -788,10 +839,11 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
 
     const saves = this._wouldSave(throwaway, webmcp, save === true || save === 'true')
     return {
-      before: structuredClone(saves ? layout.savedData : layout.data),
+      before: saves ? savedData : before,
       after: structuredClone(throwaway.data),
       saves,
-      unsavedIncluded: saves && this.modified
+      unsavedIncluded: saves && modified,
+      revision
     }
   }
 
