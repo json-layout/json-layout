@@ -763,7 +763,7 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
     if (name === 'saveForm') {
       // the real call would refuse: say so rather than describe a save that does not happen
       this._assertCanSave()
-      return { before: structuredClone(layout.savedData), after: structuredClone(layout.data), saves: true, unsavedIncluded: false }
+      return { before: structuredClone(layout.savedData), after: structuredClone(layout.data), saves: true, unsavedIncluded: this.modified }
     }
     if (name === 'reloadForm') {
       const loaded = this._spec.load ? unwrapEnvelope(await this._spec.load(), 'data').value : undefined

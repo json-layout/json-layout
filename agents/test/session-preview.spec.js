@@ -114,8 +114,16 @@ describe('FormSession.preview', () => {
     assert.equal(p.before.text, 'one')
     assert.equal(p.after.text, 'two')
     assert.equal(p.saves, true)
-    assert.equal(p.unsavedIncluded, false)
+    assert.equal(p.unsavedIncluded, true)
     assert.equal(saved.length, 0)
+  })
+
+  it('says no unsaved edits for a saveForm of an unmodified session', async () => {
+    // no empty list: the form drops one when it loads, which counts as a change
+    const { session } = await open({ title: 'A', text: 'one' })
+    const p = /** @type {any} */(await session.preview('form_saveForm'))
+    assert.equal(p.saves, true)
+    assert.equal(p.unsavedIncluded, false)
   })
 
   it('reads the source again for reloadForm and leaves the session as it is', async () => {

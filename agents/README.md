@@ -58,8 +58,9 @@ with the tool's own text when the tool would answer an error.
 | `saveForm` | last server copy | session data | `true`; throws what the real call would refuse (read-only session, invalid form) |
 | `reloadForm` | session data | a fresh `load()` | `false` |
 
-When a write would save, `before` is the last server copy instead of the session data, and
-`unsavedIncluded` says the session held edits not saved yet, which the save carries along.
+When a call would save (`saveForm`, or a write that saves), `before` is the last server copy
+instead of the session data, and `unsavedIncluded` says the session held edits not saved yet,
+which the save carries along.
 The throwaway form starts from a copy of the session's suggestions and of what counts as
 loaded, so a call by `suggestionIndex` previews as it would run.
 
