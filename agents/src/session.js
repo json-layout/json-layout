@@ -216,6 +216,43 @@ function baselineOf (data, title) {
 }
 
 /**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+const isPlainObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/**
+ * `raw` with only two changes taken from `loaded`, the same document once loaded in a form:
+ * a property missing from `raw` that the load added (a schema default), and a property whose
+ * `raw` value is `[]` that the load dropped. Walks both together, through objects and lists
+ * of the same length; anything else stays as `raw` has it.
+ * @param {unknown} raw
+ * @param {unknown} loaded
+ * @returns {unknown}
+ */
+function overlayAdditive (raw, loaded) {
+  if (Array.isArray(raw) && Array.isArray(loaded)) {
+    if (raw.length !== loaded.length) return raw
+    return raw.map((item, i) => overlayAdditive(item, loaded[i]))
+  }
+  if (!isPlainObject(raw) || !isPlainObject(loaded)) return raw
+  /** @type {Record<string, unknown>} */
+  const out = {}
+  for (const [key, value] of Object.entries(raw)) {
+    if (!(key in loaded)) {
+      if (Array.isArray(value) && value.length === 0) continue
+      out[key] = value
+    } else {
+      out[key] = overlayAdditive(value, loaded[key])
+    }
+  }
+  for (const [key, value] of Object.entries(loaded)) {
+    if (raw[key] === undefined && value !== undefined) out[key] = value
+  }
+  return out
+}
+
+/**
  * One resource being edited by an agent: the compiled layout, the live state tree and
  * the tools over it, plus the load/save functions that turn it into real work.
  */
@@ -866,9 +903,9 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
     // the state the preview is computed on, read at once: the awaits below may see it change
     const revision = this.revision
     const data = structuredClone(layout.data)
-    // the server copy as the form holds a document: the defaults the form adds on load are not
-    // changes a save makes
-    const savedData = layout.savedData === undefined ? undefined : this.normalize(layout.savedData)
+    // the server copy, with only the defaults the form adds on load and the empty lists it drops
+    // taken as the form holds them: anything else the load stripped is a change the save makes
+    const savedData = layout.savedData === undefined ? undefined : this.normalizeAdditive(layout.savedData)
     const modified = !isDeepStrictEqual(savedData, data)
     if (name === 'saveForm') {
       // the real call would refuse: say so rather than describe a save that does not happen
@@ -907,17 +944,21 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
   }
 
   /**
-   * A document as this session's form would hold it once loaded (the defaults it adds, the
-   * empty lists it drops), from a throwaway form: the session is left as it is.
+   * A document with only the two changes loading it in this session's form makes that a save
+   * does not need to show: a missing property the form fills with its schema default, and an
+   * empty list the form drops. Everything else the load would remove or rewrite (a property
+   * the schema does not allow, a read-only one, an inactive branch's, an empty string, an
+   * empty object, a null, an empty string replaced by a default) stays as it is, so a save
+   * that loses it shows it. Computed on a throwaway form: the session is left as it is.
    * @param {unknown} value
    * @returns {unknown}
    */
-  normalize (value) {
+  normalizeAdditive (value) {
     if (!this._compiled) throw sessionError(`"${this.title}" is not open`, 'closed')
     const mainTree = this._compiled.skeletonTrees[this._compiled.mainTree]
     const copy = structuredClone(value)
     const throwaway = new StatefulLayout(this._compiled, mainTree, this._layoutOptions(), copy, baselineOf(copy, this.title))
-    return structuredClone(throwaway.data)
+    return overlayAdditive(structuredClone(value), structuredClone(throwaway.data))
   }
 
   /**

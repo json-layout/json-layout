@@ -260,11 +260,64 @@ describe('FormSession.preview of a save, against the server copy as the form hol
     assert.equal(p.unsavedIncluded, true)
   })
 
-  it('normalize gives a document as the form would hold it, leaving the session as it is', async () => {
+  it('normalizeAdditive adds the load\'s defaults and drops its empty lists, leaving the session as it is', async () => {
     const { session } = await open(doc, { schema: async () => withDefaults })
     const revision = session.revision
-    assert.deepEqual(session.normalize(doc), session.data)
+    assert.deepEqual(session.normalizeAdditive(doc), session.data)
     assert.equal(session.revision, revision)
+  })
+
+  /**
+   * The saveForm preview of an unedited document the load changes in a way the save carries.
+   * @param {Record<string, any>} properties - added to a title field
+   * @param {Record<string, any>} stored - what the server holds
+   * @param {Record<string, any>} [extra] - schema keywords or form options
+   */
+  async function saveOfUnedited (properties, stored, extra = {}) {
+    const { options, ...keywords } = extra
+    const s = { type: 'object', properties: { title: { type: 'string' }, ...properties }, ...keywords }
+    const { session, saved } = await open(stored, { schema: async () => s, ...(options ? { options } : {}) })
+    const p = /** @type {any} */(await session.preview('form_saveForm'))
+    const w = /** @type {any} */(await session.preview('form_setFieldValue', { path: '/title', value: 'B', save: true }))
+    assert.deepEqual(w.before, stored)
+    await tool(session, 'form_saveForm').execute({})
+    // what the preview shows is what the save sends, against what the server held
+    assert.deepEqual(p.after, saved[0])
+    assert.deepEqual(p.before, stored)
+    assert.notDeepEqual(p.before, p.after)
+    assert.equal(p.unsavedIncluded, true)
+    return p
+  }
+
+  it('shows the removal of a property the schema does not allow', async () => {
+    await saveOfUnedited({}, { title: 'A', secret: 'kept' }, { additionalProperties: false })
+  })
+
+  it('shows the removal of an unknown property under removeAdditional unknown', async () => {
+    await saveOfUnedited({}, { title: 'A', extra: 1 }, { options: { removeAdditional: 'unknown' } })
+  })
+
+  it('shows the removal of a read-only property the form removes', async () => {
+    await saveOfUnedited({ owner: { type: 'string', readOnly: true } }, { title: 'A', owner: 'bob' }, { options: { readOnlyPropertiesMode: 'remove' } })
+  })
+
+  it('shows the removal of a property of the inactive if/then/else branch', async () => {
+    await saveOfUnedited(
+      { kind: { type: 'string', enum: ['a', 'b'] } },
+      { title: 'A', kind: 'a', aField: 'x', bField: 'kept' },
+      { if: { properties: { kind: { const: 'a' } } }, then: { properties: { aField: { type: 'string' } } }, else: { properties: { bField: { type: 'string' } } } }
+    )
+  })
+
+  it('shows an empty string the form replaces with its default as a change', async () => {
+    const p = await saveOfUnedited({ note: { type: 'string', default: 'dflt' } }, { title: 'A', note: '' })
+    assert.equal(p.after.note, 'dflt')
+  })
+
+  it('shows the removal of an empty string, an empty object and a null', async () => {
+    await saveOfUnedited({ note: { type: 'string' } }, { title: 'A', note: '' })
+    await saveOfUnedited({ o: { type: 'object', properties: { a: { type: 'string' } } } }, { title: 'A', o: {} })
+    await saveOfUnedited({ s: { type: 'string' } }, { title: 'A', s: null })
   })
 })
 
