@@ -3,7 +3,7 @@
  */
 
 import { collectScopedErrors } from '../errors.js'
-import { projectNodeToMarkdown } from '../project.js'
+import { projectNodeToMarkdown, holdsListOfValues, abbreviateValue } from '../project.js'
 import { projectListItems, describeListItem } from '../outline.js'
 import { coerceForNode } from '../coerce.js'
 import { resolveNodeSchema } from '../schema.js'
@@ -15,7 +15,7 @@ export const inputSchema = {
   properties: {
     path: {
       type: 'string',
-      description: 'Node path as returned by describeState (e.g. "/address/city"). Must be an array field.'
+      description: 'Node path as returned by describeState (e.g. "/address/city"). Must be an array field: a list, or a field holding several values.'
     },
     action: {
       type: 'string',
@@ -94,8 +94,10 @@ export function execute (statefulLayout, args, variantsMemo) {
     throw nodeNotFoundError(statefulLayout, args.path)
   }
 
-  if (node.layout.comp !== 'list') {
-    throw new Error(`node at path "${args.path}" is not an array (type: ${node.layout.comp})`)
+  // a select holding several values is an array too, of values with no form of their own
+  const listOfValues = holdsListOfValues(node, statefulLayout)
+  if (node.layout.comp !== 'list' && !listOfValues) {
+    throw new Error(`node at path "${args.path}" is not an array (type: ${node.layout.comp}): editArray edits lists and fields holding several values, give this one its value with setFieldValue`)
   }
 
   const currentData = Array.isArray(node.data) ? [...node.data] : []
@@ -140,7 +142,7 @@ export function execute (statefulLayout, args, variantsMemo) {
     }
     // named before it goes: what the item held, for the agent to check it was the right one
     assertItemGuard(statefulLayout.data, `${node.dataPath}/${index}`, args.item)
-    removed = describeListItem(node, index)
+    removed = listOfValues ? describeValue(statefulLayout, node, currentData[index]) : describeListItem(node, index)
     currentData.splice(index, 1)
   } else if (args.action === 'move') {
     const last = currentData.length - 1
@@ -162,6 +164,7 @@ export function execute (statefulLayout, args, variantsMemo) {
   }
 
   statefulLayout.input(node, currentData)
+  if (listOfValues) return valuesResult(statefulLayout, node, args.path, currentData, index, coerced, removed)
 
   // the list components only hydrate the editable children of an item when it is activated,
   // the same activation is applied here so that the agent can fill the new item
@@ -247,6 +250,54 @@ function itemMemo (itemNode, value, variantsMemo) {
   const memo = variantsMemo.clone()
   memo.recordUnprinted(selector.skeleton.pointer, itemNode.parentFullKey ?? '/')
   return memo
+}
+
+/**
+ * A value of a field holding several values, as an edit of it names it: its title for an
+ * object picked from a list (a dataset), else the value itself.
+ * @param {import('../../state/index.js').StatefulLayout} statefulLayout
+ * @param {import('../../state/types.js').StateNode} node
+ * @param {unknown} value
+ * @returns {string}
+ */
+function describeValue (statefulLayout, node, value) {
+  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    try {
+      const { title, key } = statefulLayout.prepareSelectItem(node, value)
+      if (title && title !== String(value)) return key && key !== title && key !== String(value) ? `${title} (${key})` : String(title)
+    } catch {
+      // no title expression applies to it: the value itself
+    }
+  }
+  return abbreviateValue(value) ?? String(value)
+}
+
+/**
+ * The answer of an edit of a field holding several values: no item to activate, its values
+ * are the list.
+ * @param {import('../../state/index.js').StatefulLayout} statefulLayout
+ * @param {import('../../state/types.js').StateNode} node
+ * @param {string} path
+ * @param {unknown[]} values
+ * @param {number} index
+ * @param {string[]|undefined} coerced
+ * @param {string|undefined} removed
+ */
+function valuesResult (statefulLayout, node, path, values, index, coerced, removed) {
+  const updated = resolveNode(statefulLayout.stateTree.root, path) ?? node
+  const { errors, otherErrors, elsewhere } = collectScopedErrors(statefulLayout, updated)
+  const stored = Array.isArray(updated.data) ? updated.data : values
+  return {
+    valid: statefulLayout.valid,
+    itemCount: stored.length,
+    index,
+    items: stored.map((value, i) => `- [${i}] ${describeValue(statefulLayout, updated, value)}`),
+    errors,
+    otherErrors,
+    ...(elsewhere ? { elsewhere } : {}),
+    ...(coerced ? { coerced } : {}),
+    ...(removed ? { removed } : {})
+  }
 }
 
 /**

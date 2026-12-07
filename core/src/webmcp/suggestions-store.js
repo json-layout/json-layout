@@ -235,7 +235,11 @@ export class SuggestionsStore {
       if (this._invalidated.has(path)) {
         throw new Error(`the suggestions memorized for path "${path}" were dropped by a write that may have changed this field's options, call getFieldSuggestions on this path again`)
       }
-      throw new Error(`no suggestion memorized for path "${path}", call getFieldSuggestions on this path first`)
+      // an index read from the list of another field (a sibling, an item of the same list)
+      // is the usual cause: name where the lists are, so the mix-up shows
+      const elsewhere = closestPaths(path, [...this._byPath.keys()], 3)
+      const memorized = elsewhere.length ? `; suggestions are memorized for ${elsewhere.map((p) => `"${p}"`).join(', ')}, not for this one` : ''
+      throw new Error(`no suggestion memorized for path "${path}"${memorized}: call getFieldSuggestions on this path first, then use an index it lists`)
     }
     if (!Number.isInteger(index) || index < 0 || index >= items.length) {
       throw new Error(`suggestionIndex ${index} out of bounds for path "${path}" (${items.length} suggestion(s) memorized)`)
@@ -271,6 +275,25 @@ export class SuggestionsStore {
     this._byPath.clear()
     this._cacheKeys.clear()
   }
+}
+
+/**
+ * The paths sharing the most leading segments with a path, at most `max` of them.
+ * @param {string} path
+ * @param {string[]} paths
+ * @param {number} max
+ * @returns {string[]}
+ */
+function closestPaths (path, paths, max) {
+  const segments = path.split('/')
+  /** @param {string} other */
+  const shared = (other) => {
+    const parts = other.split('/')
+    let i = 0
+    while (i < parts.length && i < segments.length && parts[i] === segments[i]) i++
+    return i
+  }
+  return paths.filter((p) => p !== path).sort((a, b) => shared(b) - shared(a)).slice(0, max)
 }
 
 /**

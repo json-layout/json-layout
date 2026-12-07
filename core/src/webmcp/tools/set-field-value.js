@@ -2,7 +2,8 @@
  * @file setFieldValue tool
  */
 
-import { projectFieldResult, projectNodeToMarkdown, visibilitySnapshot, diffVisibility, variantTitle } from '../project.js'
+import { projectFieldResult, projectNodeToMarkdown, visibilitySnapshot, diffVisibility, variantTitle, holdsListOfValues, selectItemKey } from '../project.js'
+import equal from 'fast-deep-equal'
 import { collectScopedErrors } from '../errors.js'
 import { coerceForNode } from '../coerce.js'
 import { resolveNodeSchema } from '../schema.js'
@@ -20,7 +21,7 @@ export const inputSchema = {
     },
     suggestionIndex: {
       type: 'number',
-      description: 'Index from the last getFieldSuggestions call on this same path. Exclusive with "value".'
+      description: 'Index from the last getFieldSuggestions call on this same path. On a field holding several values, the picked one is added to its list. Exclusive with "value".'
     },
     suggestionTitle: {
       type: 'string',
@@ -98,7 +99,7 @@ function assertSuggestionTitle (store, path, index, title) {
  * @param {import('../suggestions-store.js').SuggestionsStore} [store]
  * @param {import('../variants-memo.js').VariantsMemo} [variantsMemo] - the activated branch
  * may nest the same union again; the memo keeps the response from printing it twice
- * @returns {{ valid: boolean, field: ReturnType<typeof projectFieldResult>, errors: Array<{path: string, message: string}>, otherErrors: number, elsewhere?: Array<{path: string, message: string}>, coerced?: string[], activatedMarkdown?: string, visibility?: { revealed: string[], hidden: string[] } }}
+ * @returns {{ valid: boolean, field: ReturnType<typeof projectFieldResult>, errors: Array<{path: string, message: string}>, otherErrors: number, elsewhere?: Array<{path: string, message: string}>, coerced?: string[], picked?: 'added'|'already', count?: number, activatedMarkdown?: string, visibility?: { revealed: string[], hidden: string[] } }}
  */
 export function execute (statefulLayout, args, store, variantsMemo) {
   const node = resolveNodeForEdit(statefulLayout, args.path)
@@ -106,7 +107,10 @@ export function execute (statefulLayout, args, store, variantsMemo) {
     throw nodeNotFoundError(statefulLayout, args.path)
   }
 
+  const listOfValues = holdsListOfValues(node, statefulLayout)
   let value = args.value
+  /** @type {'added'|'already'|undefined} */
+  let picked
   if (args.suggestionIndex !== undefined) {
     if (args.value !== undefined) {
       throw new Error('value and suggestionIndex are exclusive, use only one of them')
@@ -116,6 +120,17 @@ export function execute (statefulLayout, args, store, variantsMemo) {
     }
     value = store.getValue(node.fullKey, args.suggestionIndex)
     if (args.suggestionTitle !== undefined) assertSuggestionTitle(store, node.fullKey, args.suggestionIndex, args.suggestionTitle)
+    if (listOfValues && !Array.isArray(value)) {
+      // A suggestion of a field holding several values is one of them, as a click in the
+      // select adds it. Written as the field's value it replaced the list: an object
+      // picked for a list of datasets left "must be array" (or, once normalized, an empty
+      // list the form called valid), a text replaced the values already chosen.
+      const current = Array.isArray(node.data) ? node.data : []
+      const key = selectItemKey(statefulLayout, node, value)
+      const same = (/** @type {unknown} */ held) => equal(held, value) || (key !== undefined && selectItemKey(statefulLayout, node, held) === key)
+      picked = current.some(same) ? 'already' : 'added'
+      value = picked === 'already' ? current : [...current, value]
+    }
   } else if (args.suggestionTitle !== undefined) {
     throw new Error('suggestionTitle goes with suggestionIndex, it names the suggestion the index picks; nothing was written')
   } else if (args.value === undefined && !('value' in args)) {
@@ -154,6 +169,9 @@ export function execute (statefulLayout, args, store, variantsMemo) {
     statefulLayout.activateItem(node, index)
   } else {
     assertNoStructuralKey(value, 'value')
+    if (listOfValues && value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      throw new Error(`${args.path} holds a list of values, and one object is not a list; nothing was written. Pick each value with getFieldSuggestions then setFieldValue with its suggestionIndex (each pick is added to the list), add one with editArray (action "add"), or write the whole list as value: [...].`)
+    }
     // a JSON spelling that differs from the type of the field, read as what it meant
     const result = coerceForNode(node, value, resolveNodeSchema(node, statefulLayout))
     value = result.value
@@ -179,6 +197,7 @@ export function execute (statefulLayout, args, store, variantsMemo) {
     otherErrors,
     ...(elsewhere ? { elsewhere } : {}),
     ...(coerced ? { coerced } : {}),
+    ...(picked ? { picked, count: Array.isArray(value) ? value.length : 0 } : {}),
     ...(visibility.revealed.length || visibility.hidden.length ? { visibility } : {}),
     ...(activated ? { activatedMarkdown: projectNodeToMarkdown(activated, statefulLayout, 0, undefined, variantsMemo, undefined, true) } : {})
   }

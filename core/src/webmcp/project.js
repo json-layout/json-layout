@@ -398,6 +398,37 @@ export function isMultiValued (node) {
 }
 
 /**
+ * Whether a field holds its several values as an array: a select or an autocomplete with
+ * `multiple`, not a list with an item form, not a text joined by a separator. Each of its
+ * suggestions is one of its values.
+ * @param {import('../state/types.js').StateNode} node
+ * @param {import('../state/index.js').StatefulLayout} statefulLayout
+ * @returns {boolean}
+ */
+export function holdsListOfValues (node, statefulLayout) {
+  return isMultiValued(node) && /** @type {any} */(resolveNodeSchema(node, statefulLayout))?.type === 'array'
+}
+
+/**
+ * The item key of an object value, as the state layer computes it to recognize the
+ * selected item: the form stores such a value trimmed to its schema, so it no longer
+ * equals the item it was picked from.
+ * @param {import('../state/index.js').StatefulLayout} statefulLayout
+ * @param {import('../state/types.js').StateNode} node
+ * @param {unknown} value
+ * @returns {string|number|undefined}
+ */
+export function selectItemKey (statefulLayout, node, value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  try {
+    const key = statefulLayout.prepareSelectItem(node, value).key
+    return typeof key === 'string' ? (key === '' || key === String(value) ? undefined : key) : typeof key === 'number' ? key : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * The type of each value of a multi-valued field.
  * @param {import('../state/types.js').StateNode} node
  * @param {import('../state/index.js').StatefulLayout} statefulLayout

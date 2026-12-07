@@ -16,7 +16,7 @@ import * as fillFormSkill from './tools/fill-form-skill.js'
 import equal from 'fast-deep-equal'
 
 import { formatMutationResult } from './errors.js'
-import { formatSuggestions, projectSuggestions, abbreviateValue, formatVisibilityDiff, suggestionsBlocked, suggestionsSource } from './project.js'
+import { formatSuggestions, projectSuggestions, abbreviateValue, formatVisibilityDiff, suggestionsBlocked, suggestionsSource, selectItemKey } from './project.js'
 import { suggestionsMatchQuery } from './query.js'
 import { resolveNode, itemGuardOf } from './resolve.js'
 import { coerceForNode } from './coerce.js'
@@ -342,13 +342,7 @@ export class WebMCP {
    * @returns {string|number|undefined}
    */
   _itemKeyOf (node, value) {
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
-    try {
-      const key = this._statefulLayout.prepareSelectItem(node, value).key
-      return typeof key === 'string' ? (key === '' || key === String(value) ? undefined : key) : typeof key === 'number' ? key : undefined
-    } catch {
-      return undefined
-    }
+    return selectItemKey(this._statefulLayout, node, value)
   }
 
   /**
@@ -594,6 +588,8 @@ export class WebMCP {
             // fingerprint of each memorized path tells.
             this._retainFresh(memorizedBelow)
             let fieldInfo = `${result.field.path} (${result.field.type}) = ${abbreviateValue(result.field.data)}`
+            if (result.picked === 'added') fieldInfo += `\nadded the suggestion to the list of values, ${result.count} now; pick another one to add it too, editArray removes one`
+            else if (result.picked === 'already') fieldInfo += `\nthe suggestion is already in the list of values, nothing added (${result.count} values)`
             if (result.visibility) fieldInfo += formatVisibilityDiff(result.visibility)
             if (result.activatedMarkdown) {
               fieldInfo += `\nFields of the activated variant:\n${result.activatedMarkdown}`
