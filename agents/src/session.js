@@ -999,9 +999,9 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
     }
     if (name === 'reloadForm') {
       const loaded = this._spec.load ? unwrapEnvelope(await this._spec.load(), 'data').value : undefined
-      // the reloaded copy with the static defaults the form fills and the empty lists it drops, as
-      // the server copy a save is measured against: a reload changing only those is no change
-      const after = loaded === undefined ? undefined : this.normalizeAdditive(loaded)
+      // the data the session holds after the reload: the reloaded copy in a form built as the
+      // reload builds it, so the fills on both sides are the same and only what it drops differs
+      const after = loaded === undefined ? undefined : this.asLoaded(loaded)
       return { before: data, after, saves: false, unsavedIncluded: false, defaultsStored: [], revision }
     }
     if (!WRITE_TOOLS.includes(name)) {
@@ -1052,15 +1052,36 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
   }
 
   /**
+   * A document as this session's form holds it once loaded, every fill included (defaults,
+   * computed defaults, consts) and everything the load strips removed: what `reloadForm` would
+   * leave in the session for this copy. Built synchronously, as a load installs its form:
+   * items a list fetches afterwards are not waited for, nor are they by a reload.
+   * @param {unknown} value
+   * @returns {unknown}
+   */
+  asLoaded (value) {
+    return structuredClone(this._throwawayOf(value).data)
+  }
+
+  /**
+   * A form over a copy of `value`, as a load builds it; the session is left as it is.
+   * @param {unknown} value
+   * @returns {StatefulLayout}
+   */
+  _throwawayOf (value) {
+    if (!this._compiled) throw sessionError(`"${this.title}" is not open`, 'closed')
+    const mainTree = this._compiled.skeletonTrees[this._compiled.mainTree]
+    const copy = structuredClone(value)
+    return new StatefulLayout(this._compiled, mainTree, this._layoutOptions(), copy, baselineOf(copy, this.title))
+  }
+
+  /**
    * normalizeAdditive's result, and where it filled static defaults the value lacked.
    * @param {unknown} value
    * @returns {{ value: unknown, filled: (string | number)[][] }}
    */
   _overlay (value) {
-    if (!this._compiled) throw sessionError(`"${this.title}" is not open`, 'closed')
-    const mainTree = this._compiled.skeletonTrees[this._compiled.mainTree]
-    const copy = structuredClone(value)
-    const throwaway = new StatefulLayout(this._compiled, mainTree, this._layoutOptions(), copy, baselineOf(copy, this.title))
+    const throwaway = this._throwawayOf(value)
     /** @type {(string | number)[][]} */
     const filled = []
     const overlaid = overlayAdditive(structuredClone(value), structuredClone(throwaway.data), nodesByDataPath(throwaway.stateTree.root), filled)

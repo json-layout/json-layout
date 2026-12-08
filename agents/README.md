@@ -56,7 +56,7 @@ with the tool's own text when the tool would answer an error.
 | --- | --- | --- | --- |
 | `setFieldValue`, `setData`, `editArray` | session data | data once the tool ran on a throwaway form | whether the real call would save: `save` asked (always, in `auto`) and the real call would not answer "not saved" |
 | `saveForm` | last server copy | session data | `true`; throws what the real call would refuse (read-only session, invalid form) |
-| `reloadForm` | session data | a fresh `load()`, through `normalizeAdditive` | `false` |
+| `reloadForm` | session data | a fresh `load()` in a form built as the reload builds it (`asLoaded`) | `false` |
 
 The result also carries `revision`, the session's `revision` the preview was computed on: an opaque
 token, unique to the session instance, that changes with every write, reload and completed save,
@@ -84,7 +84,11 @@ an empty string replaced by a default) is in the change, since the save stores t
 The hidden defaults are still stored by the save: `defaultsStored` lists them (JSON pointers of
 the keys the server copy lacks and the call's `after` holds with that default), for `saveForm`
 and every write (an auto-save session, or a save asked on a form invalid at preview time, may
-still store it); it is empty for `reloadForm`.
+still store it); it is empty for `reloadForm`. The paths are read at the indexes of `after`: a
+call that moves list items lists a default at the item's new index.
+`session.asLoaded(value)` gives a document as a load leaves it in the session, every fill
+included: the `after` of a `reloadForm` preview, built synchronously like a load (items a list
+fetches afterwards are waited for by neither).
 The throwaway form starts from a copy of the session's suggestions and of what counts as
 loaded, so a call by `suggestionIndex` previews as it would run.
 

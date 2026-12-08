@@ -287,6 +287,26 @@ describe('FormSession.preview of a save, against the server copy as the form hol
     assert.deepEqual(p.before, p.after)
   })
 
+  it('a reload of an unchanged copy refills computed defaults and consts as the session holds them', async () => {
+    const s = {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        slug: { type: 'string', layout: { getDefaultData: 'rootData.title + "-slug"' } },
+        v: { type: 'string', const: 'k' },
+        fluid: { type: 'boolean', default: false }
+      }
+    }
+    const stored = { title: 'A' }
+    const { session } = await open(stored, { schema: async () => s, load: async () => structuredClone(stored) })
+    const p = await session.preview('form_reloadForm')
+    assert.deepEqual(p.before, p.after)
+    assert.deepEqual(session.asLoaded(stored), session.data)
+    await tool(session, 'form_setFieldValue').execute({ path: '/title', value: 'B' })
+    const edited = /** @type {any} */(await session.preview('form_reloadForm'))
+    assert.deepEqual({ ...edited.after, title: 'B' }, edited.before)
+  })
+
   it('a reload that drops an edit shows that edit only', async () => {
     const { session } = await open(doc, { schema: async () => withDefaults, load: async () => structuredClone(doc) })
     await tool(session, 'form_setFieldValue').execute({ path: '/title', value: 'B' })
