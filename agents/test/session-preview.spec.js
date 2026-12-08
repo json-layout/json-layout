@@ -260,6 +260,27 @@ describe('FormSession.preview of a save, against the server copy as the form hol
     assert.equal(p.unsavedIncluded, true)
   })
 
+  it('lists the static defaults a save stores where the server copy lacks them', async () => {
+    const { session } = await open(doc, { schema: async () => withDefaults })
+    const p = await session.preview('form_saveForm')
+    assert.deepEqual(p.defaultsStored, ['/blocks/0/mb', '/fluid'])
+    const w = await session.preview('form_setFieldValue', { path: '/title', value: 'B', save: true })
+    assert.deepEqual(w.defaultsStored, ['/blocks/0/mb', '/fluid'])
+    // a default the call itself changes is in the change, not in the list
+    const v = await session.preview('form_setFieldValue', { path: '/fluid', value: true, save: true })
+    assert.deepEqual(v.defaultsStored, ['/blocks/0/mb'])
+    // a server copy holding every key: nothing to list
+    const full = await open({ title: 'A', fluid: false, blocks: [{ type: 'text', mb: 0 }] }, { schema: async () => withDefaults })
+    assert.deepEqual((await full.session.preview('form_saveForm')).defaultsStored, [])
+  })
+
+  it('lists for a write what storing it would store, and nothing for a reload', async () => {
+    const { session } = await open(doc, { schema: async () => withDefaults, load: async () => structuredClone(doc) })
+    assert.deepEqual((await session.preview('form_reloadForm')).defaultsStored, [])
+    // a draft write stores nothing now, but an auto-save session or a later save would store these
+    assert.deepEqual((await session.preview('form_setFieldValue', { path: '/title', value: 'B' })).defaultsStored, ['/blocks/0/mb', '/fluid'])
+  })
+
   it('a reload that changes nothing but the load\'s defaults has no change', async () => {
     const { session } = await open(doc, { schema: async () => withDefaults, load: async () => structuredClone(doc) })
     const p = await session.preview('form_reloadForm')

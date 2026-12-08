@@ -81,6 +81,10 @@ from those), and an empty list it drops under a property of the schema. Anything
 added, removed or rewrote (a default computed by an expression, a const, a property the schema
 does not allow, a read-only one, an inactive branch's, an empty string, an empty object, a null,
 an empty string replaced by a default) is in the change, since the save stores the form's copy.
+The hidden defaults are still stored by the save: `defaultsStored` lists them (JSON pointers of
+the keys the server copy lacks and the call's `after` holds with that default), for `saveForm`
+and every write (an auto-save session, or a save asked on a form invalid at preview time, may
+still store it); it is empty for `reloadForm`.
 The throwaway form starts from a copy of the session's suggestions and of what counts as
 loaded, so a call by `suggestionIndex` previews as it would run.
 

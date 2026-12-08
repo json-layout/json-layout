@@ -41,6 +41,10 @@ export interface FormPreview {
   saves: boolean
   // `before` is the server copy and the session held edits not saved yet, which `after` includes
   unsavedIncluded: boolean
+  // JSON pointers of the static defaults storing `after` would write where the server copy lacks
+  // the key: hidden from the change (normalizeAdditive), listed so a reviewer knows they are
+  // stored; empty for reloadForm
+  defaultsStored: string[]
   // the session revision the preview was computed on, to give back with the call it approves
   revision: string
 }

@@ -275,13 +275,15 @@ function staticDefault (nodes, path, value) {
  * @param {unknown} raw
  * @param {unknown} loaded
  * @param {Map<string, import('@json-layout/core').StateNode[]>} nodes - the loaded form's, by data path
- * @param {string} [path]
+ * @param {(string | number)[][]} [filled] - receives the keys filled from static defaults
+ * @param {(string | number)[]} [keys] - where `raw` is
  * @returns {unknown}
  */
-function overlayAdditive (raw, loaded, nodes, path = '') {
+function overlayAdditive (raw, loaded, nodes, filled = [], keys = []) {
+  const path = keys.map((k) => '/' + k).join('')
   if (Array.isArray(raw) && Array.isArray(loaded)) {
     if (raw.length !== loaded.length) return raw
-    return raw.map((item, i) => overlayAdditive(item, loaded[i], nodes, `${path}/${i}`))
+    return raw.map((item, i) => overlayAdditive(item, loaded[i], nodes, filled, [...keys, i]))
   }
   if (!isPlainObject(raw) || !isPlainObject(loaded)) return raw
   /** @type {Record<string, unknown>} */
@@ -293,14 +295,35 @@ function overlayAdditive (raw, loaded, nodes, path = '') {
       if (Array.isArray(value) && value.length === 0 && nodes.has(childPath)) continue
       out[key] = value
     } else {
-      out[key] = overlayAdditive(value, loaded[key], nodes, childPath)
+      out[key] = overlayAdditive(value, loaded[key], nodes, filled, [...keys, key])
     }
   }
   for (const [key, value] of Object.entries(loaded)) {
-    if (raw[key] === undefined && value !== undefined && staticDefault(nodes, `${path}/${key}`, value)) out[key] = value
+    if (raw[key] === undefined && value !== undefined && staticDefault(nodes, `${path}/${key}`, value)) {
+      out[key] = value
+      filled.push([...keys, key])
+    }
   }
   return out
 }
+
+/**
+ * @param {unknown} value
+ * @param {(string | number)[]} keys
+ * @returns {{ found: boolean, value?: unknown }}
+ */
+function lookup (value, keys) {
+  let current = value
+  for (const key of keys) {
+    if (Array.isArray(current) && typeof key === 'number' && key < current.length) current = current[key]
+    else if (isPlainObject(current) && typeof key === 'string' && key in current) current = current[key]
+    else return { found: false }
+  }
+  return { found: true, value: current }
+}
+
+/** @param {(string | number)[]} keys */
+const pointer = (keys) => keys.map((k) => '/' + String(k).replaceAll('~', '~0').replaceAll('/', '~1')).join('')
 
 /**
  * One resource being edited by an agent: the compiled layout, the live state tree and
@@ -955,19 +978,31 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
     const data = structuredClone(layout.data)
     // the server copy, with only the defaults the form adds on load and the empty lists it drops
     // taken as the form holds them: anything else the load stripped is a change the save makes
-    const savedData = layout.savedData === undefined ? undefined : this.normalizeAdditive(layout.savedData)
+    const overlay = layout.savedData === undefined ? undefined : this._overlay(layout.savedData)
+    const savedData = overlay?.value
     const modified = !isDeepStrictEqual(savedData, data)
+    /**
+     * The static defaults hidden in `before` that storing `after` would write for the first time:
+     * those still holding that value in `after` (a call changing one shows it as a change).
+     * @param {unknown} after
+     */
+    const defaultsStored = (after) => (overlay?.filled ?? [])
+      .filter((keys) => {
+        const stored = lookup(after, keys)
+        return stored.found && isDeepStrictEqual(stored.value, lookup(savedData, keys).value)
+      })
+      .map(pointer)
     if (name === 'saveForm') {
       // the real call would refuse: say so rather than describe a save that does not happen
       this._assertCanSave()
-      return { before: savedData, after: data, saves: true, unsavedIncluded: modified, revision }
+      return { before: savedData, after: data, saves: true, unsavedIncluded: modified, defaultsStored: defaultsStored(data), revision }
     }
     if (name === 'reloadForm') {
       const loaded = this._spec.load ? unwrapEnvelope(await this._spec.load(), 'data').value : undefined
       // the reloaded copy with the static defaults the form fills and the empty lists it drops, as
       // the server copy a save is measured against: a reload changing only those is no change
       const after = loaded === undefined ? undefined : this.normalizeAdditive(loaded)
-      return { before: data, after, saves: false, unsavedIncluded: false, revision }
+      return { before: data, after, saves: false, unsavedIncluded: false, defaultsStored: [], revision }
     }
     if (!WRITE_TOOLS.includes(name)) {
       throw sessionError(`"${toolName}" does not change the form: nothing to preview`, 'tool')
@@ -987,11 +1022,15 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
     }
 
     const saves = this._wouldSave(throwaway, webmcp, save === true || save === 'true')
+    const after = structuredClone(throwaway.data)
     return {
       before: saves ? savedData : before,
-      after: structuredClone(throwaway.data),
+      after,
       saves,
       unsavedIncluded: saves && modified,
+      // listed whether or not the call saves now: an auto-save session, or a save asked on a form
+      // invalid at preview time, may still store it
+      defaultsStored: defaultsStored(after),
       revision
     }
   }
@@ -1009,11 +1048,23 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
    * @returns {unknown}
    */
   normalizeAdditive (value) {
+    return this._overlay(value).value
+  }
+
+  /**
+   * normalizeAdditive's result, and where it filled static defaults the value lacked.
+   * @param {unknown} value
+   * @returns {{ value: unknown, filled: (string | number)[][] }}
+   */
+  _overlay (value) {
     if (!this._compiled) throw sessionError(`"${this.title}" is not open`, 'closed')
     const mainTree = this._compiled.skeletonTrees[this._compiled.mainTree]
     const copy = structuredClone(value)
     const throwaway = new StatefulLayout(this._compiled, mainTree, this._layoutOptions(), copy, baselineOf(copy, this.title))
-    return overlayAdditive(structuredClone(value), structuredClone(throwaway.data), nodesByDataPath(throwaway.stateTree.root))
+    /** @type {(string | number)[][]} */
+    const filled = []
+    const overlaid = overlayAdditive(structuredClone(value), structuredClone(throwaway.data), nodesByDataPath(throwaway.stateTree.root), filled)
+    return { value: overlaid, filled }
   }
 
   /**
