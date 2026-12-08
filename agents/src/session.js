@@ -964,7 +964,10 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
     }
     if (name === 'reloadForm') {
       const loaded = this._spec.load ? unwrapEnvelope(await this._spec.load(), 'data').value : undefined
-      return { before: data, after: structuredClone(loaded), saves: false, unsavedIncluded: false, revision }
+      // the reloaded copy with the static defaults the form fills and the empty lists it drops, as
+      // the server copy a save is measured against: a reload changing only those is no change
+      const after = loaded === undefined ? undefined : this.normalizeAdditive(loaded)
+      return { before: data, after, saves: false, unsavedIncluded: false, revision }
     }
     if (!WRITE_TOOLS.includes(name)) {
       throw sessionError(`"${toolName}" does not change the form: nothing to preview`, 'tool')

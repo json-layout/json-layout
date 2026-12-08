@@ -260,6 +260,20 @@ describe('FormSession.preview of a save, against the server copy as the form hol
     assert.equal(p.unsavedIncluded, true)
   })
 
+  it('a reload that changes nothing but the load\'s defaults has no change', async () => {
+    const { session } = await open(doc, { schema: async () => withDefaults, load: async () => structuredClone(doc) })
+    const p = await session.preview('form_reloadForm')
+    assert.deepEqual(p.before, p.after)
+  })
+
+  it('a reload that drops an edit shows that edit only', async () => {
+    const { session } = await open(doc, { schema: async () => withDefaults, load: async () => structuredClone(doc) })
+    await tool(session, 'form_setFieldValue').execute({ path: '/title', value: 'B' })
+    const p = /** @type {any} */(await session.preview('form_reloadForm'))
+    assert.deepEqual({ ...p.after, title: 'B' }, p.before)
+    assert.equal(p.after.title, 'A')
+  })
+
   it('normalizeAdditive adds the load\'s defaults and drops its empty lists, leaving the session as it is', async () => {
     const { session } = await open(doc, { schema: async () => withDefaults })
     const revision = session.revision

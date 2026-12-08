@@ -56,7 +56,7 @@ with the tool's own text when the tool would answer an error.
 | --- | --- | --- | --- |
 | `setFieldValue`, `setData`, `editArray` | session data | data once the tool ran on a throwaway form | whether the real call would save: `save` asked (always, in `auto`) and the real call would not answer "not saved" |
 | `saveForm` | last server copy | session data | `true`; throws what the real call would refuse (read-only session, invalid form) |
-| `reloadForm` | session data | a fresh `load()` | `false` |
+| `reloadForm` | session data | a fresh `load()`, through `normalizeAdditive` | `false` |
 
 The result also carries `revision`, the session's `revision` the preview was computed on: an opaque
 token, unique to the session instance, that changes with every write, reload and completed save,
