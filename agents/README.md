@@ -49,7 +49,7 @@ acknowledgement or a wrapped response is not.
 (`setFieldValue`, `setData`, `editArray`) or of `saveForm` / `reloadForm` would change, without
 making it: the session's data, suggestions and picks, and the source, stay as they are. The
 name is the session's tool name, prefix included. It returns
-`{ before, after, saves, unsavedIncluded }` and throws for an unknown or read-only tool, and
+`{ before, after, saves, unsavedIncluded, revision, defaultsStored }` (the last two described below) and throws for an unknown or read-only tool, and
 with the tool's own text when the tool would answer an error.
 
 | Tool | `before` | `after` | `saves` |
