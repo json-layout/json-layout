@@ -40,7 +40,7 @@
   },
   "homepage": "https://github.com/json-layout/json-layout#readme",
   "dependencies": {
-    "@json-layout/core": "^2.13.0"
+    "@json-layout/core": "^2.15.0"
   },
   "peerDependencies": {
     "@json-layout/vocabulary": "^2.13.3"
