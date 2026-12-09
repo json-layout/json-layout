@@ -16,7 +16,7 @@ import * as fillFormSkill from './tools/fill-form-skill.js'
 import equal from 'fast-deep-equal'
 
 import { formatMutationResult } from './errors.js'
-import { formatSuggestions, projectSuggestions, abbreviateValue, formatVisibilityDiff, suggestionsBlocked, suggestionsSource } from './project.js'
+import { formatSuggestions, projectSuggestions, abbreviateValue, formatVisibilityDiff, suggestionsBlocked, suggestionsSource, selectItemKey } from './project.js'
 import { suggestionsMatchQuery } from './query.js'
 import { resolveNode, itemGuardOf } from './resolve.js'
 import { coerceForNode } from './coerce.js'
@@ -82,6 +82,15 @@ function coercedLine (coerced) {
  */
 function warningLines (lines) {
   return lines.length ? '\n' + lines.join('\n') : ''
+}
+
+/**
+ * The keys a write filled the way the form fills a new item, so the data read back is no surprise.
+ * @param {string[]} paths
+ * @returns {string}
+ */
+function generatedLine (paths) {
+  return `generated as the form does for a new item: ${paths.join(', ')}`
 }
 
 /**
@@ -342,13 +351,7 @@ export class WebMCP {
    * @returns {string|number|undefined}
    */
   _itemKeyOf (node, value) {
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
-    try {
-      const key = this._statefulLayout.prepareSelectItem(node, value).key
-      return typeof key === 'string' ? (key === '' || key === String(value) ? undefined : key) : typeof key === 'number' ? key : undefined
-    } catch {
-      return undefined
-    }
+    return selectItemKey(this._statefulLayout, node, value)
   }
 
   /**
@@ -513,7 +516,7 @@ export class WebMCP {
             const stored = result.written.length ? `stored ${result.written.length} key(s): ${result.written.join(', ')}` : ''
             // what was not stored first: read after "valid, no errors", a save went ahead
             // with blocks that had lost their text
-            const text = [...notStoredLines(result.droppedPaths, result.unknownPaths), formatMutationResult(result.valid, result.errors), ...(stored ? [stored] : []), ...(result.coerced ? [`coerced: ${result.coerced.join('; ')}`] : []), ...(visibilityInfo ? [visibilityInfo] : []), ...warnings].join('\n')
+            const text = [...notStoredLines(result.droppedPaths, result.unknownPaths), formatMutationResult(result.valid, result.errors), ...(stored ? [stored] : []), ...(result.coerced ? [`coerced: ${result.coerced.join('; ')}`] : []), ...(result.generated ? [generatedLine(result.generated)] : []), ...(visibilityInfo ? [visibilityInfo] : []), ...warnings].join('\n')
             return {
               content: [{ type: 'text', text }]
             }
@@ -594,6 +597,8 @@ export class WebMCP {
             // fingerprint of each memorized path tells.
             this._retainFresh(memorizedBelow)
             let fieldInfo = `${result.field.path} (${result.field.type}) = ${abbreviateValue(result.field.data)}`
+            if (result.picked === 'added') fieldInfo += `\nadded the suggestion to the list of values, ${result.count} now; pick another one to add it too, editArray removes one`
+            else if (result.picked === 'already') fieldInfo += `\nthe suggestion is already in the list of values, nothing added (${result.count} values)`
             if (result.visibility) fieldInfo += formatVisibilityDiff(result.visibility)
             if (result.activatedMarkdown) {
               fieldInfo += `\nFields of the activated variant:\n${result.activatedMarkdown}`
@@ -694,7 +699,7 @@ export class WebMCP {
             if (this._screen) actionInfo += revealWritten(this._statefulLayout, /** @type {string} */(args.path))
             const notStored = notStoredLines(result.droppedPaths, result.unknownPaths)
             return {
-              content: [{ type: 'text', text: (notStored.length ? notStored.join('\n') + '\n' : '') + formatMutationResult(result.valid, result.errors, actionInfo, result.otherErrors, result.elsewhere) + coercedLine(result.coerced) + warningLines(await this._checkedUnpickedWarnings(referentialBefore, editArrayEligible(listPath, args.action === 'add' ? result.index : undefined))) + (result.items ? `\nThe list now:\n${result.items.join('\n')}` : '') }]
+              content: [{ type: 'text', text: (notStored.length ? notStored.join('\n') + '\n' : '') + formatMutationResult(result.valid, result.errors, actionInfo, result.otherErrors, result.elsewhere) + coercedLine(result.coerced) + (result.generated ? `\n${generatedLine(result.generated)}` : '') + warningLines(await this._checkedUnpickedWarnings(referentialBefore, editArrayEligible(listPath, args.action === 'add' ? result.index : undefined))) + (result.items ? `\nThe list now:\n${result.items.join('\n')}` : '') }]
             }
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err)

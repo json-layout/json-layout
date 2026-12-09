@@ -123,7 +123,8 @@ export function projectQueryMatches (root, statefulLayout, query) {
       if (child.layout.comp !== 'none') continue
       const condition = hidingCondition(child, node, statefulLayout)
       if (!condition) continue
-      const part = { path: child.fullKey, reveal: `hidden until ${condition.length > QUERY_VALUE_MAX_LENGTH ? `${condition.slice(0, QUERY_VALUE_MAX_LENGTH - 1)}…` : condition}`, lines: [] }
+      const folded = /\bsummary\b/.test(condition) ? ' (summary: while its list item is folded; setFieldValue on its path writes it all the same)' : ''
+      const part = { path: child.fullKey, reveal: `hidden until ${condition.length > QUERY_VALUE_MAX_LENGTH ? `${condition.slice(0, QUERY_VALUE_MAX_LENGTH - 1)}…` : condition}${folded}`, lines: [] }
       hiddenParts.push(part)
       visitHidden(child.skeleton.pointer, child.fullKey, part, new Set())
     }
@@ -236,7 +237,12 @@ export function projectHiddenField (statefulLayout, path) {
     ? `, which reads ${driver.fullKey} (${compToType[driver.layout.comp] || driver.layout.comp}) = ${outlineValue(driver.data)}. It can be edited once that field changes; the form may show another field in its place meanwhile`
     : driverPath
       ? `, which reads ${driverPath}`
-      : /\bcontext\b/.test(condition) ? ', which reads the context the form is used in: it cannot be changed from the form' : ''
+      : /\bcontext\b/.test(condition)
+        ? ', which reads the context the form is used in: it cannot be changed from the form'
+        // "summary" alone told an agent nothing: it concluded the setting could not be made
+        : /\bsummary\b/.test(condition)
+          ? `; summary is not a field: it holds while the list item that contains it is shown folded, as every item not being edited is. setFieldValue on ${dataPath} writes it all the same`
+          : ''
   /** @type {any} */
   let value = statefulLayout.data
   for (const key of dataPath.split('/').filter(Boolean)) value = value && typeof value === 'object' ? value[key] : undefined
