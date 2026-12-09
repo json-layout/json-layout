@@ -197,6 +197,17 @@ export class SuggestionsStore {
   }
 
   /**
+   * Take a copy of another store's memory, which stays untouched.
+   * @param {SuggestionsStore} source
+   */
+  copyFrom (source) {
+    this._byPath = new Map([...source._byPath].map(([path, items]) => [path, [...items]]))
+    this._cacheKeys = new Map(source._cacheKeys)
+    this._invalidated = new Set(source._invalidated)
+    this._offered = new Map([...source._offered].map(([key, { values, keys }]) => [key, { values: [...values], keys: new Set(keys) }]))
+  }
+
+  /**
    * The paths that have memorized suggestions.
    * @returns {string[]}
    */

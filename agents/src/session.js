@@ -3,6 +3,7 @@
  * tools, save. The consumer supplies the I/O; the session supplies the form.
  */
 
+import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 
 import { StatefulLayout } from '@json-layout/core/state'
@@ -13,6 +14,7 @@ import { resolveCompiledLayout } from './layout-cache.js'
 
 /** @typedef {import('./types.js').SaveContext} SaveContext */
 /** @typedef {import('./types.js').FormTool} FormTool */
+/** @typedef {import('./types.js').FormPreview} FormPreview */
 /** @typedef {import('./types.js').SessionSpec} SessionSpec */
 /** @typedef {import('./types.js').SessionStatus} SessionStatus */
 /**
@@ -24,6 +26,13 @@ import { resolveCompiledLayout } from './layout-cache.js'
  * @property {unknown} [serverCopy] - the server's copy, which the answer reads the changed values from
  * @property {boolean} [serverCopyPending] - an edit landed during the save, so the form kept it and not the server's copy
  */
+
+/** @typedef {import('./types.js').CallOptions} CallOptions */
+
+/** The refusal of a call that can store, made on a session changed since its preview. */
+export const STALE_REVISION = 'the form changed since this call was reviewed; call it again'
+
+const staleResult = () => ({ content: [{ type: 'text', text: STALE_REVISION }], isError: true })
 
 /**
  * How a session persists its document: `explicit`, only when the agent asks (`saveForm`, or
@@ -207,6 +216,116 @@ function baselineOf (data, title) {
 }
 
 /**
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+const isPlainObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/**
+ * The state nodes of a form by data path: several nodes share one (a section shows its parent's data).
+ * @param {import('@json-layout/core').StateNode} root
+ * @returns {Map<string, import('@json-layout/core').StateNode[]>}
+ */
+function nodesByDataPath (root) {
+  /** @type {Map<string, import('@json-layout/core').StateNode[]>} */
+  const map = new Map()
+  /** @param {import('@json-layout/core').StateNode} node */
+  const visit = (node) => {
+    const list = map.get(node.dataPath)
+    if (list) list.push(node)
+    else map.set(node.dataPath, [node])
+    for (const child of node.children ?? []) visit(child)
+  }
+  visit(root)
+  return map
+}
+
+/**
+ * Whether the load built `value` at `path` from static defaults only: a schema `default` or the
+ * empty value of an always present property (`layout.defaultData`), with no const, and the same
+ * for what an object or a list built so holds. A default computed by an expression is not.
+ * @param {Map<string, import('@json-layout/core').StateNode[]>} nodes
+ * @param {string} path
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function staticDefault (nodes, path, value) {
+  const here = nodes.get(path) ?? []
+  if (here.some((node) => node.layout.getConstData)) return false
+  const defaulted = here.find((node) => node.layout.getDefaultData?.expr === 'layout.defaultData')
+  const defaultData = defaulted?.layout.defaultData
+  if (isPlainObject(value)) {
+    if (!defaulted && !Object.keys(value).length) return false
+    return Object.entries(value).every(([key, child]) =>
+      (isPlainObject(defaultData) && isDeepStrictEqual(defaultData[key], child)) || staticDefault(nodes, `${path}/${key}`, child))
+  }
+  if (Array.isArray(value)) {
+    if (!defaulted && !value.length) return false
+    return value.every((item, i) =>
+      (Array.isArray(defaultData) && isDeepStrictEqual(defaultData[i], item)) || staticDefault(nodes, `${path}/${i}`, item))
+  }
+  return !!defaulted && isDeepStrictEqual(defaultData, value)
+}
+
+/**
+ * `raw` with only two changes taken from `loaded`, the same document once loaded in a form:
+ * a property missing from `raw` that the load filled from static defaults, and a property of
+ * the schema whose `raw` value is `[]` that the load dropped. Walks both together, through
+ * objects and lists of the same length; anything else stays as `raw` has it.
+ * @param {unknown} raw
+ * @param {unknown} loaded
+ * @param {Map<string, import('@json-layout/core').StateNode[]>} nodes - the loaded form's, by data path
+ * @param {(string | number)[][]} [filled] - receives the keys filled from static defaults
+ * @param {(string | number)[]} [keys] - where `raw` is
+ * @returns {unknown}
+ */
+function overlayAdditive (raw, loaded, nodes, filled = [], keys = []) {
+  const path = keys.map((k) => '/' + k).join('')
+  if (Array.isArray(raw) && Array.isArray(loaded)) {
+    if (raw.length !== loaded.length) return raw
+    return raw.map((item, i) => overlayAdditive(item, loaded[i], nodes, filled, [...keys, i]))
+  }
+  if (!isPlainObject(raw) || !isPlainObject(loaded)) return raw
+  /** @type {Record<string, unknown>} */
+  const out = {}
+  for (const [key, value] of Object.entries(raw)) {
+    const childPath = `${path}/${key}`
+    if (!(key in loaded)) {
+      // an empty list the form drops, of a property it knows
+      if (Array.isArray(value) && value.length === 0 && nodes.has(childPath)) continue
+      out[key] = value
+    } else {
+      out[key] = overlayAdditive(value, loaded[key], nodes, filled, [...keys, key])
+    }
+  }
+  for (const [key, value] of Object.entries(loaded)) {
+    if (raw[key] === undefined && value !== undefined && staticDefault(nodes, `${path}/${key}`, value)) {
+      out[key] = value
+      filled.push([...keys, key])
+    }
+  }
+  return out
+}
+
+/**
+ * @param {unknown} value
+ * @param {(string | number)[]} keys
+ * @returns {{ found: boolean, value?: unknown }}
+ */
+function lookup (value, keys) {
+  let current = value
+  for (const key of keys) {
+    if (Array.isArray(current) && typeof key === 'number' && key < current.length) current = current[key]
+    else if (isPlainObject(current) && typeof key === 'string' && key in current) current = current[key]
+    else return { found: false }
+  }
+  return { found: true, value: current }
+}
+
+/** @param {(string | number)[]} keys */
+const pointer = (keys) => keys.map((k) => '/' + String(k).replaceAll('~', '~0').replaceAll('/', '~1')).join('')
+
+/**
  * One resource being edited by an agent: the compiled layout, the live state tree and
  * the tools over it, plus the load/save functions that turn it into real work.
  */
@@ -241,6 +360,26 @@ export class FormSession {
 
   /** @type {FormTool[] | undefined} */
   _tools
+
+  /** unique to this instance, so two sessions never share a revision */
+  _instanceId = randomUUID()
+
+  /** bumped by every change of the data or of the server copy */
+  _changes = 0
+
+  /** the data and server copy objects at the last bump: another one is a change the counter missed */
+  /** @type {unknown} */
+  _seenData
+  /** @type {unknown} */
+  _seenSaved
+
+  /**
+   * The session's calls that change it (writes, saveForm, reloadForm), one at a time: a write
+   * that awaits between its apply and its save (core checks a referential value with a request)
+   * must not let another write land in what it stores.
+   * @type {Promise<unknown>}
+   */
+  _chain = Promise.resolve()
 
   /** @type {import('@json-layout/core').CompiledLayout | undefined} */
   _compiled
@@ -306,6 +445,38 @@ export class FormSession {
   /** @returns {unknown} */
   get version () { return this._version }
 
+  /**
+   * An opaque token of the session's state: it changes with every write, reload and completed
+   * save, never with a read or a preview. A call that can store, given the revision its preview
+   * was computed on, is refused when the session has changed since.
+   * @returns {string}
+   */
+  get revision () {
+    // a change made outside the session's calls (core filling a list from a request) counts too
+    const layout = this._layout
+    if (layout && (layout.data !== this._seenData || layout.savedData !== this._seenSaved)) this._bump()
+    return `${this._instanceId}:${this._changes}`
+  }
+
+  /** Records a change of the data or of the server copy. */
+  _bump () {
+    this._changes += 1
+    this._seenData = this._layout?.data
+    this._seenSaved = this._layout?.savedData
+  }
+
+  /**
+   * Runs `fn` after every call queued before it; a refused or failed call does not hold the next.
+   * @template T
+   * @param {() => Promise<T>} fn
+   * @returns {Promise<T>}
+   */
+  _serial (fn) {
+    const run = this._chain.then(fn)
+    this._chain = run.then(() => {}, () => {})
+    return run
+  }
+
   /** @returns {boolean} */
   get isOpen () { return !!this._layout }
 
@@ -369,6 +540,19 @@ export class FormSession {
    * @returns {Promise<SaveOutcome>}
    */
   async save (options = {}) {
+    this._assertCanSave(options)
+    const layout = /** @type {StatefulLayout} */(this._layout)
+
+    // the document as it stands now, not as it stands when the consumer comes back: an
+    // edit that lands while the save is in flight is not part of what was persisted
+    return this._startSave(layout, layout.data)
+  }
+
+  /**
+   * Throw what `save` throws before it calls the consumer.
+   * @param {{ allowInvalid?: boolean }} [options]
+   */
+  _assertCanSave (options = {}) {
     if (!this._layout) throw sessionError(`"${this.title}" is not open`, 'closed')
     if (typeof this._spec.save !== 'function') {
       throw sessionError(`"${this.title}" is read-only: no save function was provided`, 'readonly')
@@ -380,10 +564,6 @@ export class FormSession {
     if (!this.valid && !allowInvalid) {
       throw sessionError(`"${this.title}" is not valid: fix the reported errors, or allow invalid saves`, 'invalid')
     }
-
-    // the document as it stands now, not as it stands when the consumer comes back: an
-    // edit that lands while the save is in flight is not part of what was persisted
-    return this._startSave(this._layout, this._layout.data)
   }
 
   /**
@@ -468,6 +648,8 @@ export class FormSession {
       const stored = serverCopy ? serverCopy.data : snapshot
       // what the source now holds is the baseline; this clears the modified markers
       layout.savedData = stored
+      // the server copy moved: a call reviewed against the old one is stale
+      if (generation === this._generation && layout === this._layout) this._bump()
       setStatus('ready')
       if (generation !== this._generation || layout !== this._layout) return { version: this._version }
       // a record being created is done: the next one starts from an empty form, without
@@ -513,6 +695,7 @@ export class FormSession {
    */
   close () {
     this._generation += 1
+    this._bump()
     this._openPromise = undefined
     // a save still in flight was for the form being dropped: it settles on its own, and
     // must not hold back a save on the form that replaces it
@@ -608,17 +791,36 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
               }
             }
           : inputSchema,
-        execute: async (/** @type {any} */ args) => {
-          const current = this._coreTools?.get(tool.name)
-          if (!current) {
-            return { content: [{ type: 'text', text: `Error: "${title}" is not open` }], isError: true }
+        execute: async (/** @type {any} */ args, /** @type {CallOptions} */ options = {}) => {
+          const notOpen = () => ({ content: [{ type: 'text', text: `Error: "${title}" is not open` }], isError: true })
+          if (!writes) {
+            const current = this._coreTools?.get(tool.name)
+            return current ? current.execute(args) : notOpen()
           }
-          if (!writes) return current.execute(args)
           // a stray `save` is stripped on a session that does not offer it too
           const { save, ...rest } = args ?? {}
-          const result = await current.execute(args ? rest : args)
-          if (result?.isError || !canSave) return result
-          return appendLines(result, await this._afterWrite(save === true || save === 'true'))
+          const requested = save === true || save === 'true'
+          // One write at a time, from the revision check to the save's snapshot: a write that
+          // can store stores the state its preview was computed on, nothing landed since.
+          const { result, saving } = await this._serial(async () => {
+            // looked up in turn: a reload queued before this write replaced the form's tools
+            const current = this._coreTools?.get(tool.name)
+            if (!current) return { result: notOpen() }
+            if (canSave && (requested || auto) && this._isStale(options)) return { result: staleResult() }
+            this._bump()
+            /** @type {any} */
+            let result
+            try {
+              result = await current.execute(args ? rest : args)
+            } finally {
+              this._bump()
+            }
+            if (result?.isError || !canSave) return { result }
+            // started here, so its snapshot is taken in turn; awaited out of turn
+            return { result, saving: this._afterWrite(requested) }
+          })
+          if (!saving) return result
+          return appendLines(result, await saving)
         }
       }
     }))
@@ -630,10 +832,20 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
             name: `${prefix}saveForm`,
             description: `Save the "${title}" form: persist the data currently in it through the session's save function. Refuses while the form is invalid. On a version conflict, reload first.`,
             inputSchema: { type: 'object', properties: {} },
-            execute: async () => {
-              try {
+            execute: async (/** @type {any} */ _args, /** @type {CallOptions} */ options = {}) => {
+              // in turn with the writes, up to the save's snapshot
+              const turn = await this._serial(async () => {
+                if (this._isStale(options)) return { refused: staleResult() }
                 const unpicked = this._webmcp?.unpickedValues() ?? []
-                const result = await this.save()
+                const saving = this.save()
+                // awaited below, once out of turn
+                saving.catch(() => {})
+                return { unpicked, saving }
+              })
+              if ('refused' in turn) return turn.refused
+              try {
+                const { unpicked } = turn
+                const result = await turn.saving
                 const suffix = result.version === undefined ? '' : ` (version ${String(result.version)})`
                 const lines = [`Saved "${title}"${suffix}${emptiedPhrase(result)}${serverChangedPhrase(result, prefix)}.`]
                 if (unpicked.length) lines.push(`warning: ${unpickedPhrase(unpicked)}; saved anyway`)
@@ -649,7 +861,8 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
         inputSchema: { type: 'object', properties: {} },
         execute: async () => {
           try {
-            await this.reload()
+            // in turn with the writes: a write must not land in a form being replaced
+            await this._serial(() => this.reload())
             return { content: [{ type: 'text', text: `Reloaded "${title}" from its source; local changes were discarded.` }] }
           } catch (err) {
             return { content: [{ type: 'text', text: `Error: ${message(err)}` }], isError: true }
@@ -657,6 +870,15 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
         }
       }
     ]
+  }
+
+  /**
+   * Whether a call carries a revision other than the session's. A call without one is never stale.
+   * @param {CallOptions} [options]
+   * @returns {boolean}
+   */
+  _isStale (options) {
+    return typeof options?.revision === 'string' && options.revision !== this.revision
   }
 
   /**
@@ -704,17 +926,181 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
   _install (compiled, data) {
     const mainTree = compiled.skeletonTrees[compiled.mainTree]
     const baseline = baselineOf(data, this.title)
-    // server-side there is no typing to debounce, and input is the only arrival mode
-    /** @type {Partial<import('@json-layout/core/state').StatefulLayoutOptions>} */
-    const options = { validateOn: 'input', debounceInputMs: 0, ...this._spec.options }
-    this._layout = new StatefulLayout(compiled, mainTree, options, data, baseline)
-    this._webmcp = new WebMCP(this._layout, {
+    this._layout = new StatefulLayout(compiled, mainTree, this._layoutOptions(), data, baseline)
+    this._bump()
+    this._webmcp = this._buildWebMcp(this._layout)
+    this._coreTools = new Map(this._webmcp.getTools().map((tool) => [tool.name, tool]))
+  }
+
+  /**
+   * Server-side there is no typing to debounce, and input is the only arrival mode.
+   * @returns {Partial<import('@json-layout/core/state').StatefulLayoutOptions>}
+   */
+  _layoutOptions () {
+    return { validateOn: 'input', debounceInputMs: 0, ...this._spec.options }
+  }
+
+  /**
+   * @param {StatefulLayout} layout
+   * @returns {WebMCP}
+   */
+  _buildWebMcp (layout) {
+    return new WebMCP(layout, {
       dataTitle: this.title,
       prefixName: this._spec.prefixName,
       // edited server-side: there is no person's screen with tabs to open
       screen: false
     })
-    this._coreTools = new Map(this._webmcp.getTools().map((tool) => [tool.name, tool]))
+  }
+
+  /**
+   * What a call of one of the session's tools would change, without making it: the session's
+   * data, its suggestions and picks, and the source stay as they are. A write runs on a
+   * throwaway form over a copy of the data; `saveForm` and `reloadForm` are read off the
+   * session and the source. A write that would save is measured against the last server copy,
+   * and `unsavedIncluded` says the session held edits that the save would carry along.
+   * The throwaway form starts from a copy of the session's memory (suggestions offered, what
+   * counts as loaded), so a call by `suggestionIndex` previews as it would run.
+   * @param {string} toolName - the session's tool name, prefix included
+   * @param {Record<string, unknown>} [args] - the arguments the real call would get
+   * @returns {Promise<FormPreview>}
+   */
+  async preview (toolName, args = {}) {
+    if (!this._layout || !this._compiled || !this._webmcp) throw sessionError(`"${this.title}" is not open`, 'closed')
+    const prefix = this._spec.prefixName ?? ''
+    if (!this.getTools().some((tool) => tool.name === toolName)) {
+      throw sessionError(`"${this.title}" has no tool "${toolName}"`, 'tool')
+    }
+    const name = toolName.slice(prefix.length)
+    const layout = this._layout
+    // the state the preview is computed on, read at once: the awaits below may see it change
+    const revision = this.revision
+    const data = structuredClone(layout.data)
+    // the server copy, with only the defaults the form adds on load and the empty lists it drops
+    // taken as the form holds them: anything else the load stripped is a change the save makes
+    const overlay = layout.savedData === undefined ? undefined : this._overlay(layout.savedData)
+    const savedData = overlay?.value
+    const modified = !isDeepStrictEqual(savedData, data)
+    /**
+     * The static defaults hidden in `before` that storing `after` would write for the first time:
+     * those still holding that value in `after` (a call changing one shows it as a change).
+     * @param {unknown} after
+     */
+    const defaultsStored = (after) => (overlay?.filled ?? [])
+      .filter((keys) => {
+        const stored = lookup(after, keys)
+        return stored.found && isDeepStrictEqual(stored.value, lookup(savedData, keys).value)
+      })
+      .map(pointer)
+    if (name === 'saveForm') {
+      // the real call would refuse: say so rather than describe a save that does not happen
+      this._assertCanSave()
+      return { before: savedData, after: data, saves: true, unsavedIncluded: modified, defaultsStored: defaultsStored(data), revision }
+    }
+    if (name === 'reloadForm') {
+      const loaded = this._spec.load ? unwrapEnvelope(await this._spec.load(), 'data').value : undefined
+      // the data the session holds after the reload: the reloaded copy in a form built as the
+      // reload builds it, so the fills on both sides are the same and only what it drops differs
+      const after = loaded === undefined ? undefined : this.asLoaded(loaded)
+      return { before: data, after, saves: false, unsavedIncluded: false, defaultsStored: [], revision }
+    }
+    if (!WRITE_TOOLS.includes(name)) {
+      throw sessionError(`"${toolName}" does not change the form: nothing to preview`, 'tool')
+    }
+
+    const { save, ...rest } = args
+    const mainTree = this._compiled.skeletonTrees[this._compiled.mainTree]
+    const before = structuredClone(data)
+    const throwaway = new StatefulLayout(this._compiled, mainTree, this._layoutOptions(), data, baselineOf(data, this.title))
+    const webmcp = this._buildWebMcp(throwaway)
+    // judges the write as the real form would: what counts as loaded, the suggestions offered
+    webmcp.inheritMemory(this._webmcp)
+    const tool = webmcp.getTools().find((t) => t.name === toolName)
+    const result = await /** @type {any} */(tool).execute(structuredClone(rest))
+    if (result?.isError) {
+      throw sessionError((result.content ?? []).map((/** @type {any} */ part) => part.text).join(''), 'tool')
+    }
+
+    const saves = this._wouldSave(throwaway, webmcp, save === true || save === 'true')
+    const after = structuredClone(throwaway.data)
+    return {
+      before: saves ? savedData : before,
+      after,
+      saves,
+      unsavedIncluded: saves && modified,
+      // listed whether or not the call saves now: an auto-save session, or a save asked on a form
+      // invalid at preview time, may still store it
+      defaultsStored: defaultsStored(after),
+      revision
+    }
+  }
+
+  /**
+   * A document with only the two changes loading it in this session's form makes that a save
+   * does not need to show: a missing property the form fills with its schema's static default
+   * (a `default`, or the empty value of an always present property), and an empty list the
+   * form drops under a property of the schema. Everything else the load would add, remove or
+   * rewrite (a default computed by an expression, a const, a property the schema does not
+   * allow, a read-only one, an inactive branch's, an empty string, an empty object, a null, an
+   * empty string replaced by a default) stays as it is, so a save that stores it shows it.
+   * Computed on a throwaway form: the session is left as it is.
+   * @param {unknown} value
+   * @returns {unknown}
+   */
+  normalizeAdditive (value) {
+    return this._overlay(value).value
+  }
+
+  /**
+   * A document as this session's form holds it once loaded, every fill included (defaults,
+   * computed defaults, consts) and everything the load strips removed: what `reloadForm` would
+   * leave in the session for this copy. Built synchronously, as a load installs its form:
+   * items a list fetches afterwards are not waited for, nor are they by a reload.
+   * @param {unknown} value
+   * @returns {unknown}
+   */
+  asLoaded (value) {
+    return structuredClone(this._throwawayOf(value).data)
+  }
+
+  /**
+   * A form over a copy of `value`, as a load builds it; the session is left as it is.
+   * @param {unknown} value
+   * @returns {StatefulLayout}
+   */
+  _throwawayOf (value) {
+    if (!this._compiled) throw sessionError(`"${this.title}" is not open`, 'closed')
+    const mainTree = this._compiled.skeletonTrees[this._compiled.mainTree]
+    const copy = structuredClone(value)
+    return new StatefulLayout(this._compiled, mainTree, this._layoutOptions(), copy, baselineOf(copy, this.title))
+  }
+
+  /**
+   * normalizeAdditive's result, and where it filled static defaults the value lacked.
+   * @param {unknown} value
+   * @returns {{ value: unknown, filled: (string | number)[][] }}
+   */
+  _overlay (value) {
+    const throwaway = this._throwawayOf(value)
+    /** @type {(string | number)[][]} */
+    const filled = []
+    const overlaid = overlayAdditive(structuredClone(value), structuredClone(throwaway.data), nodesByDataPath(throwaway.stateTree.root), filled)
+    return { value: overlaid, filled }
+  }
+
+  /**
+   * Whether a write that left the form as `layout` would save, as `_afterWrite` decides.
+   * @param {StatefulLayout} layout - the form once the write ran
+   * @param {WebMCP} webmcp - its tools
+   * @param {boolean} requested - the write passed `save: true`
+   * @returns {boolean}
+   */
+  _wouldSave (layout, webmcp, requested) {
+    if (typeof this._spec.save !== 'function') return false
+    if (this.saveMode === 'auto') return layout.valid
+    if (!requested || this._savePromise) return false
+    if (!layout.valid && !(this._spec.allowInvalid ?? false)) return false
+    return webmcp.unpickedValues().length === 0
   }
 
   /**
