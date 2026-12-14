@@ -388,6 +388,44 @@ export class WebMCP {
   }
 
   /**
+   * Store, for each object value a write put in a field with a list, the item of the list its
+   * key names, as a person's pick stores it. A value written from memory or copied from an older
+   * configuration keeps the key but lacks what the list adds: a data-fair dataset reference
+   * written without the schema carto-explore colours its points from left every point grey,
+   * valid and unwarned, its href being the one already in the form. Any such value of the form
+   * is looked at, not only the ones the write changed: that reference was the loaded one.
+   * @returns {Promise<string[]>} one line per completed value
+   */
+  async _completeFromItems () {
+    /** @type {string[]} */
+    const lines = []
+    for (const node of referentialNodes(this._statefulLayout.stateTree.root)) {
+      const data = node.data
+      if (data === null || typeof data !== 'object' || Array.isArray(data)) continue
+      const key = this._itemKeyOf(node, data)
+      if (key === undefined) continue
+      let items
+      try {
+        items = await this._statefulLayout.getItems(node)
+      } catch {
+        continue
+      }
+      const item = items.find((i) => !i.header && i.key === key)
+      const value = /** @type {Record<string, unknown>|undefined} */(item?.value)
+      if (!value || typeof value !== 'object' || Array.isArray(value)) continue
+      // only what the field's schema holds: the form drops the rest of an item it stores
+      const held = /** @type {any} */(resolveNodeSchema(node, this._statefulLayout))?.properties ?? {}
+      const added = Object.keys(value).filter((k) => k in held && !(k in data) && value[k] !== undefined)
+      if (!added.length) continue
+      const fresh = resolveNode(this._statefulLayout.stateTree.root, node.fullKey)
+      if (!fresh) continue
+      this._statefulLayout.input(fresh, { ...data, ...Object.fromEntries(added.map((k) => [k, value[k]])) })
+      lines.push(`${node.fullKey}: completed from the item of its list (${added.join(', ')}), as picking it stores it`)
+    }
+    return lines
+  }
+
+  /**
    * `_unpickedWarnings`, once the values that name themselves are checked against their
    * field's list. A column key typed as "nom" is the item titled "nom": nothing about it can
    * be a code typed from memory, and the warning made the agent call getFieldSuggestions to
@@ -511,6 +549,7 @@ export class WebMCP {
             if (result.removed.length) {
               warnings.push(`removed ${result.removed.length} key(s) not present in the data you passed: ${result.removed.join(', ')} — pass merge=true to keep them`)
             }
+            warnings.push(...await this._completeFromItems())
             warnings.push(...await this._checkedUnpickedWarnings(referentialBefore))
             const visibilityInfo = result.visibility ? formatVisibilityDiff(result.visibility).replace(/^\n/, '') : ''
             const stored = result.written.length ? `stored ${result.written.length} key(s): ${result.written.join(', ')}` : ''
@@ -604,8 +643,9 @@ export class WebMCP {
               fieldInfo += `\nFields of the activated variant:\n${result.activatedMarkdown}`
             }
             if (this._screen) fieldInfo += revealWritten(this._statefulLayout, result.field.path)
+            const completed = await this._completeFromItems()
             return {
-              content: [{ type: 'text', text: formatMutationResult(result.valid, result.errors, fieldInfo, result.otherErrors, result.elsewhere) + coercedLine(result.coerced) + warningLines(await this._checkedUnpickedWarnings(referentialBefore)) }]
+              content: [{ type: 'text', text: formatMutationResult(result.valid, result.errors, fieldInfo, result.otherErrors, result.elsewhere) + coercedLine(result.coerced) + warningLines([...completed, ...await this._checkedUnpickedWarnings(referentialBefore)]) }]
             }
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err)
