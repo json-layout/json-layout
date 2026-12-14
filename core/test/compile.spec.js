@@ -23,6 +23,31 @@ describe('compile schema function', () => {
     }
   })
 
+  it('compiles the validates of a live layout without ajv\'s code optimizer, by default', () => {
+    const compiled = compile({ type: 'string' })
+    assert.ok(!compiled.options.ajv.opts.code.optimize, 'off (ajv stores false as 0)')
+    const kept = compile({ type: 'string' }, { ajvOptions: { code: { optimize: 1 } } })
+    assert.equal(kept.options.ajv.opts.code.optimize, 1)
+  })
+
+  it('validates the same without ajv\'s code optimizer', () => {
+    const schema = { type: 'object', required: ['str1'], properties: { str1: { type: 'string', minLength: 2, pattern: '^[a-z]+$' }, n: { type: 'integer', minimum: 0 } } }
+    const live = compile(schema).validates
+    const optimized = compile(schema, { ajvOptions: { code: { optimize: 1 } } }).validates
+    for (const data of [{ str1: 'ab' }, { str1: 'a' }, { str1: 'AB' }, {}, { str1: 'ab', n: -1 }, { str1: 'ab', n: 2 }]) {
+      const pointer = Object.keys(live)[0]
+      assert.equal(live[pointer](data), optimized[pointer](data), JSON.stringify(data))
+      assert.deepEqual(live[pointer].errors, optimized[pointer].errors)
+    }
+  })
+
+  it('serializes optimized code, whatever the live compile skipped', async () => {
+    const schema = { type: 'object', required: ['str1'], properties: { str1: { type: 'string', minLength: 2 }, list: { type: 'array', items: { type: 'object', properties: { a: { type: 'string' } } } } } }
+    const fromLive = await serialize(compile(schema))
+    const fromOptimized = await serialize(compile(schema, { ajvOptions: { code: { optimize: 1 } } }))
+    assert.equal(fromLive, fromOptimized)
+  })
+
   it('should support serializing the compiled layout', async () => {
     const compiledLayout = compile({ type: 'string', layout: { if: "mode == 'read'" }, format: 'date-time' })
     const code = await serialize(compiledLayout)

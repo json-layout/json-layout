@@ -32,7 +32,8 @@ export async function serialize (compiledLayout) {
     strict: false,
     verbose: true,
     ...compiledLayout.options.ajvOptions,
-    code: { source: true, esm: true, lines: true },
+    // compiled once, at build time: optimized, whatever the live compile skipped (options.js)
+    code: { source: true, esm: true, lines: true, optimize: 1 },
     schemas
   }
   const ajv = new Ajv(ajvOpts)

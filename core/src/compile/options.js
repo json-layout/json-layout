@@ -23,7 +23,10 @@ export const fillOptions = (partialOptions) => {
   let ajv = partialOptions.ajv
   if (!ajv) {
     /** @type {import('ajv').Options} */
-    const ajvOpts = { allErrors: true, strict: false, verbose: true, ...partialOptions.ajvOptions }
+    // A live layout compiles its validates at every page load or session open: ajv's code optimizer takes
+    // most of that time (a large form: 0.7 s without it, 2.8 s with it) for validates that run once per
+    // edit. A serialized layout is compiled once at build time, with the optimizer (serialize.js).
+    const ajvOpts = { allErrors: true, strict: false, verbose: true, ...partialOptions.ajvOptions, code: { optimize: false, ...partialOptions.ajvOptions?.code } }
     const newAjv = new Ajv(ajvOpts)
     addFormats.default(newAjv)
     ajvErrors.default(newAjv)
