@@ -392,11 +392,71 @@ describe('webmcp values picked, as the form stores them', () => {
     assert.deepEqual(webmcp.unpickedValues(), [])
   })
 
+  it('should not complete a value with what its schema does not hold', async () => {
+    const { tools, layout } = formOf()
+    await run(tools, 'setData', { data: { dataset: { href: 'http://example.com/d/1', title: 'Agenda' } } })
+    const text = await run(tools, 'setData', { data: { dataset: { href: 'http://example.com/d/1', title: 'Agenda' } } })
+    assert.doesNotMatch(text, /completed from the item/)
+    assert.deepEqual(/** @type {any} */(layout.data).dataset, { href: 'http://example.com/d/1', title: 'Agenda' })
+  })
+
   it('should count the default of a field as picked', async () => {
     const { tools, webmcp } = formOf()
     const text = await run(tools, 'setFieldValue', { path: '/place', value: '44109' })
     assert.ok(!text.includes('was not among'), text)
     assert.deepEqual(webmcp.unpickedValues(), [])
+  })
+})
+
+describe('webmcp values written by their item key, completed from the item', () => {
+  // data-fair, an application moved from carto-stats to carto-explore: the agent wrote the dataset reference it read
+  // in the old configuration (href, title, id). carto-explore's list returns each dataset with its schema, which a
+  // person's pick stores and the application colours its points from: the reference without it left every point grey,
+  // and nothing told the agent, its href being the one already in the form.
+  const schema = {
+    type: 'object',
+    properties: {
+      datasets: {
+        type: 'array',
+        maxItems: 1,
+        items: [{
+          type: 'object',
+          additionalProperties: false,
+          properties: { href: { type: 'string' }, title: { type: 'string' }, id: { type: 'string' }, schema: { type: 'array' } },
+          layout: { getItems: { url: 'http://example.com/datasets?q={q}&select=id,title,schema', itemsResults: 'data.results', itemKey: 'item.href', itemTitle: 'item.title' } }
+        }]
+      }
+    }
+  }
+  const dataset = { href: 'http://example.com/d/1', title: 'Équipements', id: '1', schema: [{ key: 'type' }, { key: 'nom' }] }
+  const formOf = (/** @type {Record<string, unknown>} */ data = {}) => {
+    const compiled = compile(schema)
+    const layout = new StatefulLayout(compiled, compiled.skeletonTrees[compiled.mainTree], { debounceInputMs: 0, fetch: async () => ({ results: [dataset] }), removeAdditional: true }, data)
+    const webmcp = new WebMCP(layout)
+    return { layout, tools: Object.fromEntries(webmcp.getTools().map((t) => [t.name, t])) }
+  }
+  const written = { href: dataset.href, title: dataset.title, id: dataset.id }
+
+  it('should store the item a person would pick, when the value written names it by its key', async () => {
+    const { layout, tools } = formOf({ datasets: [written] })
+    const text = await run(tools, 'setData', { data: { datasets: [written] } })
+    assert.deepEqual(/** @type {any} */(layout.data).datasets[0], dataset, text)
+    assert.match(text, /\/datasets\/0: completed from the item of its list \(schema\)/)
+  })
+
+  it('should complete a value set on its field as well', async () => {
+    const { layout, tools } = formOf()
+    const text = await run(tools, 'setFieldValue', { path: '/datasets/0', value: written })
+    assert.deepEqual(/** @type {any} */(layout.data).datasets[0], dataset, text)
+    assert.match(text, /completed from the item of its list/)
+  })
+
+  it('should leave a value whose key no item of the list has', async () => {
+    const { layout, tools } = formOf()
+    const other = { href: 'http://example.com/d/9', title: 'Autre', id: '9' }
+    const text = await run(tools, 'setData', { data: { datasets: [other] } })
+    assert.deepEqual(/** @type {any} */(layout.data).datasets[0], other, text)
+    assert.doesNotMatch(text, /completed from the item/)
   })
 })
 
