@@ -170,6 +170,16 @@ describe('FormSession explicit save with a write', () => {
     assert.equal(session.data.commune, '44109', 'the edit stays in the session')
   })
 
+  it('answers an error when the save asked with a write is refused', async () => {
+    const { session } = makeSession({ save: async () => { throw new Error('409 - unique constraint on nom, commune') } })
+    await session.open()
+    const result = await call(session, 'setFieldValue', { path: '/nom', value: 'Judo club', save: true })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /^not saved:/)
+    assert.match(result.content[0].text, /unique constraint/)
+    assert.equal(session.data.nom, 'Judo club', 'the edit stays in the session')
+  })
+
   it('should save a picked list value', async () => {
     const { session, saved } = makeSession()
     await session.open()

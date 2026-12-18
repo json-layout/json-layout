@@ -919,7 +919,7 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
     try {
       return { lines: [savedLine(await this.save(), prefix)], held: false }
     } catch (err) {
-      return { lines: [`not saved: ${message(err)}`], held: false }
+      return { lines: [`not saved: ${message(err)}`], held: true }
     }
   }
 
