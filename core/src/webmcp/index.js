@@ -294,6 +294,16 @@ export class WebMCP {
   }
 
   /**
+   * Keep counting as picked the values another instance saw offered, for a form that starts
+   * over (the next record of a create session): the suggestions offered stay valid for it,
+   * the data and the memorized lists do not carry over.
+   * @param {WebMCP} other
+   */
+  inheritOffered (other) {
+    this._suggestionsStore.copyOfferedFrom(other._suggestionsStore)
+  }
+
+  /**
    * The values of fields whose options come from a remote list that are neither among the
    * suggestions listed for that field nor the value it was loaded with: most likely typed
    * from memory, so a host can hold a save on them. Only what goes through these tools is

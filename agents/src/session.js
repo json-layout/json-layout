@@ -658,7 +658,10 @@ export class FormSession {
       if (this._creating) {
         const version = this._version
         const dropped = !isDeepStrictEqual(layout.data, snapshot)
+        const previous = this._webmcp
         this._install(/** @type {import('@json-layout/core').CompiledLayout} */(this._compiled), undefined)
+        // what was offered stays offered: the next record picks from the same lists
+        if (previous) this._webmcp?.inheritOffered(previous)
         this._version = this._loadedVersion
         return { version, emptied: true, ...(dropped ? { dropped } : {}) }
       }

@@ -208,6 +208,15 @@ export class SuggestionsStore {
   }
 
   /**
+   * Take a copy of the values another store saw offered, and nothing else: the memorized
+   * lists and their indexes belong to the form they were listed for.
+   * @param {SuggestionsStore} source
+   */
+  copyOfferedFrom (source) {
+    this._offered = new Map([...source._offered].map(([key, { values, keys }]) => [key, { values: [...values], keys: new Set(keys) }]))
+  }
+
+  /**
    * The paths that have memorized suggestions.
    * @returns {string[]}
    */

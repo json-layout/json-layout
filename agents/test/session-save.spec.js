@@ -282,12 +282,27 @@ describe('FormSession create', () => {
     assert.deepEqual(session.data ?? {}, {})
     assert.equal(session.modified, false)
 
-    // picks are gone with the record: the next one picks its own commune
-    const next = textOf(await call(session, 'setData', { data: { nom: 'Club', commune: '44109' }, save: true }))
-    assert.match(next, /not saved: \/commune value "44109" was not picked/)
+    // a value never offered is still held for the next record
+    const next = textOf(await call(session, 'setData', { data: { nom: 'Club', commune: '44173' }, save: true }))
+    assert.match(next, /not saved: \/commune value "44173" was not picked/)
 
     const forced = textOf(await call(session, 'saveForm', {}))
     assert.match(forced, /the form is empty again for a new record/i)
+    assert.equal(saved.length, 2)
+  })
+
+  it('keeps the suggestions offered before a create save as picked for the next records', async () => {
+    const { session, saved } = makeSession({
+      load: async () => ({ data: undefined, version: 1 }),
+      options: { fetch: async () => ({ results: [{ code: '44143', label: 'A' }, { code: '44109', label: 'B' }] }) }
+    })
+    await session.open()
+    await call(session, 'getFieldSuggestions', { path: '/commune', query: 'commune' })
+    const first = textOf(await call(session, 'setData', { data: { nom: 'A', commune: '44143' }, save: true }))
+    assert.match(first, /Saved|saved/)
+    const second = textOf(await call(session, 'setData', { data: { nom: 'B', commune: '44109' }, save: true }))
+    assert.match(second, /saved/)
+    assert.doesNotMatch(second, /not picked/)
     assert.equal(saved.length, 2)
   })
 
