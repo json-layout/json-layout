@@ -762,7 +762,7 @@ This document is read-only here: your edits stay in this session and ${prefix}sa
 
 ## Saving
 
-Your edits stay in this session until you save them: pass save: true to ${prefix}setData, ${prefix}setFieldValue or ${prefix}editArray to save with the write, or call ${prefix}saveForm. A save persists the whole document and is refused while the form is invalid; save: true is also held while a list field holds a value not picked from its suggestions. ${reload}
+Your edits stay in this session until you save them: pass save: true to ${prefix}setData, ${prefix}setFieldValue or ${prefix}editArray to save with the write, or call ${prefix}saveForm. A save persists the whole document and is refused while the form is invalid; save: true is also held while a list field holds a value not picked from its suggestions; the call then answers an error starting with the not saved line, and its edits stay in the session. ${reload}
 `
   }
 
@@ -823,7 +823,9 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
             return { result, saving: this._afterWrite(requested) }
           })
           if (!saving) return result
-          return appendLines(result, await saving)
+          const { lines, held } = await saving
+          // a held save leads and is an error: a batch of calls reads a soft last line as done
+          return held ? { ...result, content: [{ type: 'text', text: lines.join('\n') }, ...(result.content ?? [])], isError: true } : appendLines(result, lines)
         }
       }
     }))
@@ -888,36 +890,36 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
    * What a write adds to its answer about saving: in explicit mode, only when it asked for
    * a save; in auto mode, always.
    * @param {boolean} requested - the write passed `save: true`
-   * @returns {Promise<string[]>}
+   * @returns {Promise<{ lines: string[], held: boolean }>} `held`: the write asked for a save that was refused
    */
   async _afterWrite (requested) {
     const prefix = this._spec.prefixName ?? ''
     if (this.saveMode === 'auto') {
       // allowInvalid is not read here: auto mode persists only what leaves the form valid
-      if (!this.valid) return ['not saved yet: the form is invalid']
+      if (!this.valid) return { lines: ['not saved yet: the form is invalid'], held: false }
       try {
-        return [savedLine(await this._autoSave(), prefix)]
+        return { lines: [savedLine(await this._autoSave(), prefix)], held: false }
       } catch (err) {
-        return [`not saved: ${message(err)}`]
+        return { lines: [`not saved: ${message(err)}`], held: false }
       }
     }
     if (!requested) {
       // "form is valid" alone read as done: an agent told the person a button was added to
       // the draft that nothing had saved
-      return this.modified ? [`not saved: your edits stay in this session until you save them (save: true on a write, or ${prefix}saveForm)`] : []
+      return { lines: this.modified ? [`not saved: your edits stay in this session until you save them (save: true on a write, or ${prefix}saveForm)`] : [], held: false }
     }
     const allowInvalid = this._spec.allowInvalid ?? false
     // the write's answer above lists the errors
-    if (!this.valid && !allowInvalid) return ['not saved: the form is invalid, see the errors above']
+    if (!this.valid && !allowInvalid) return { lines: ['not saved: the form is invalid, see the errors below'], held: true }
     // the fast path carries only checked values; saveForm is the deliberate override
     const unpicked = this._webmcp?.unpickedValues() ?? []
     if (unpicked.length) {
-      return [`not saved: ${unpickedPhrase(unpicked)}; pick them with ${prefix}getFieldSuggestions, or ${prefix}saveForm saves anyway`]
+      return { lines: [`not saved: ${unpickedPhrase(unpicked)}; pick them with ${prefix}getFieldSuggestions, or ${prefix}saveForm saves anyway`], held: true }
     }
     try {
-      return [savedLine(await this.save(), prefix)]
+      return { lines: [savedLine(await this.save(), prefix)], held: false }
     } catch (err) {
-      return [`not saved: ${message(err)}`]
+      return { lines: [`not saved: ${message(err)}`], held: false }
     }
   }
 

@@ -123,9 +123,9 @@ describe('FormSession explicit save with a write', () => {
     const { session, saved } = makeSession()
     await session.open()
     const result = await call(session, 'setData', { data: { commune: '44109' }, merge: false, save: true })
-    assert.ok(!result.isError)
+    assert.equal(result.isError, true)
     const text = textOf(result)
-    assert.match(text, /not saved: the form is invalid/)
+    assert.match(text, /^not saved: the form is invalid/)
     assert.match(text, /\/nom/, 'the errors come with it')
     assert.equal(saved.length, 0)
   })
@@ -146,6 +146,28 @@ describe('FormSession explicit save with a write', () => {
     // the warning was given and the value saved: it does not hold every later save
     const later = textOf(await call(session, 'setFieldValue', { path: '/nom', value: 'Judo club', save: true }))
     assert.match(later, /saved, version 3/)
+  })
+
+  it('answers an error when save: true is held by an unpicked value', async () => {
+    const { session, saved } = makeSession()
+    await session.open()
+    const result = await call(session, 'setFieldValue', { path: '/commune', value: '44173', save: true })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /^not saved:/)
+    assert.equal(saved.length, 0)
+    assert.equal(session.data.commune, '44173', 'the edit stays in the session')
+    const data = textOf(await call(session, 'getData', {}))
+    assert.match(data, /44173/)
+  })
+
+  it('answers an error when save: true is held by an invalid form', async () => {
+    const { session, saved } = makeSession()
+    await session.open()
+    const result = await call(session, 'setData', { data: { commune: '44109' }, merge: false, save: true })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /^not saved:/)
+    assert.equal(saved.length, 0)
+    assert.equal(session.data.commune, '44109', 'the edit stays in the session')
   })
 
   it('should save a picked list value', async () => {

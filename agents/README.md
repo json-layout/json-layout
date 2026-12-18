@@ -23,7 +23,7 @@ and loads again, to resolve a save conflict).
 - `explicit` (default): the document is saved by `saveForm`, or by a write that passes
   `save: true` (`setData`, `setFieldValue`, `editArray`). A save is refused while the form is
   invalid, and `save: true` is held while a list field holds a value that was not picked from
-  its suggestions; `saveForm` saves anyway and warns.
+  its suggestions; such a held save answers an error (`isError`, the `not saved` line first, the edits kept in the session); `saveForm` saves anyway and warns.
 - `auto`: every write that leaves the form valid saves the whole document. A write that
   leaves it invalid stays in the session until a later one makes it valid. There is no
   `saveForm`. Saves never overlap: writes landing during a save share one save of the last
