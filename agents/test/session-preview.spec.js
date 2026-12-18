@@ -13,6 +13,16 @@ const schema = {
   required: ['title']
 }
 
+// a field whose options come from a remote list: a value no suggestion listed holds a save
+const pickSchema = {
+  type: 'object',
+  properties: {
+    title: { type: 'string', title: 'Title' },
+    commune: { type: 'string', title: 'Commune', layout: { getItems: { url: 'http://example.com/communes?q={q}', itemsResults: 'data.results', itemKey: 'item.code' } } }
+  },
+  required: ['title']
+}
+
 /**
  * @param {unknown} doc - what the source holds first
  * @param {Partial<import('../src/session.js').SessionSpec>} [overrides]
@@ -620,5 +630,11 @@ describe('FormSession.preview of saveForm refusals', () => {
     const lenient = await open({ title: 'A' }, { allowInvalid: true })
     await tool(lenient.session, 'form_setFieldValue').execute({ path: '/title', value: '' })
     assert.equal((await lenient.session.preview('form_saveForm')).saves, true)
+  })
+
+  it('throws while a list value was not picked from its suggestions', async () => {
+    const { session } = await open({ title: 'A' }, { schema: async () => pickSchema, options: { fetch: async () => ({ results: [{ code: '44109' }] }) } })
+    await tool(session, 'form_setFieldValue').execute({ path: '/commune', value: '44173' })
+    await assert.rejects(session.preview('form_saveForm'), /not picked/)
   })
 })
