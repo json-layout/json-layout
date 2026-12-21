@@ -123,29 +123,68 @@ describe('FormSession explicit save with a write', () => {
     const { session, saved } = makeSession()
     await session.open()
     const result = await call(session, 'setData', { data: { commune: '44109' }, merge: false, save: true })
-    assert.ok(!result.isError)
+    assert.equal(result.isError, true)
     const text = textOf(result)
-    assert.match(text, /not saved: the form is invalid/)
+    assert.match(text, /^not saved: the form is invalid/)
     assert.match(text, /\/nom/, 'the errors come with it')
     assert.equal(saved.length, 0)
   })
 
-  it('should hold a save while a list value was not picked, and saveForm saves anyway', async () => {
+  it('should hold a save while a list value was not picked, saveForm too, until a listed value replaces it', async () => {
     const { session, saved } = makeSession()
     await session.open()
     const held = textOf(await call(session, 'setFieldValue', { path: '/commune', value: '44173', save: true }))
     assert.match(held, /not saved: \/commune value "44173" was not picked/)
-    assert.match(held, /saveForm saves anyway/)
+    assert.match(held, /pick them with getFieldSuggestions/)
+    assert.doesNotMatch(held, /saves anyway/)
     assert.equal(saved.length, 0)
 
-    const forced = textOf(await call(session, 'saveForm', {}))
-    assert.match(forced, /Saved "line" \(version 2\)/)
-    assert.match(forced, /\/commune value "44173" was not picked/)
-    assert.equal(saved.length, 1)
+    // as a person on screen, who can only pick a listed option: saveForm refuses, the edits stay
+    const refused = await call(session, 'saveForm', {})
+    assert.equal(refused.isError, true)
+    assert.match(textOf(refused), /\/commune value "44173" was not picked/)
+    assert.equal(saved.length, 0)
+    assert.equal(session.data.commune, '44173', 'the edit stays in the session')
 
-    // the warning was given and the value saved: it does not hold every later save
-    const later = textOf(await call(session, 'setFieldValue', { path: '/nom', value: 'Judo club', save: true }))
-    assert.match(later, /saved, version 3/)
+    // a value the suggestions listed lifts the hold
+    await call(session, 'getFieldSuggestions', { path: '/commune', query: 'saint' })
+    await call(session, 'setFieldValue', { path: '/commune', value: '44190' })
+    const savedText = textOf(await call(session, 'saveForm', {}))
+    assert.match(savedText, /Saved "line" \(version 2\)/)
+    assert.doesNotMatch(savedText, /not picked/)
+    assert.equal(saved.length, 1)
+  })
+
+  it('answers an error when save: true is held by an unpicked value', async () => {
+    const { session, saved } = makeSession()
+    await session.open()
+    const result = await call(session, 'setFieldValue', { path: '/commune', value: '44173', save: true })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /^not saved:/)
+    assert.equal(saved.length, 0)
+    assert.equal(session.data.commune, '44173', 'the edit stays in the session')
+    const data = textOf(await call(session, 'getData', {}))
+    assert.match(data, /44173/)
+  })
+
+  it('answers an error when save: true is held by an invalid form', async () => {
+    const { session, saved } = makeSession()
+    await session.open()
+    const result = await call(session, 'setData', { data: { commune: '44109' }, merge: false, save: true })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /^not saved:/)
+    assert.equal(saved.length, 0)
+    assert.equal(session.data.commune, '44109', 'the edit stays in the session')
+  })
+
+  it('answers an error when the save asked with a write is refused', async () => {
+    const { session } = makeSession({ save: async () => { throw new Error('409 - unique constraint on nom, commune') } })
+    await session.open()
+    const result = await call(session, 'setFieldValue', { path: '/nom', value: 'Judo club', save: true })
+    assert.equal(result.isError, true)
+    assert.match(result.content[0].text, /^not saved:/)
+    assert.match(result.content[0].text, /unique constraint/)
+    assert.equal(session.data.nom, 'Judo club', 'the edit stays in the session')
   })
 
   it('should save a picked list value', async () => {
@@ -282,12 +321,31 @@ describe('FormSession create', () => {
     assert.deepEqual(session.data ?? {}, {})
     assert.equal(session.modified, false)
 
-    // picks are gone with the record: the next one picks its own commune
-    const next = textOf(await call(session, 'setData', { data: { nom: 'Club', commune: '44109' }, save: true }))
-    assert.match(next, /not saved: \/commune value "44109" was not picked/)
+    // a value never offered is still held for the next record
+    const next = textOf(await call(session, 'setData', { data: { nom: 'Club', commune: '44173' }, save: true }))
+    assert.match(next, /not saved: \/commune value "44173" was not picked/)
 
-    const forced = textOf(await call(session, 'saveForm', {}))
-    assert.match(forced, /the form is empty again for a new record/i)
+    // saveForm refuses it too; once a listed value replaces it, saveForm empties the form as a write's save does
+    assert.equal((await call(session, 'saveForm', {})).isError, true)
+    assert.equal(saved.length, 1)
+    await call(session, 'setFieldValue', { path: '/commune', value: '44109' })
+    const savedText = textOf(await call(session, 'saveForm', {}))
+    assert.match(savedText, /the form is empty again for a new record/i)
+    assert.equal(saved.length, 2)
+  })
+
+  it('keeps the suggestions offered before a create save as picked for the next records', async () => {
+    const { session, saved } = makeSession({
+      load: async () => ({ data: undefined, version: 1 }),
+      options: { fetch: async () => ({ results: [{ code: '44143', label: 'A' }, { code: '44109', label: 'B' }] }) }
+    })
+    await session.open()
+    await call(session, 'getFieldSuggestions', { path: '/commune', query: 'commune' })
+    const first = textOf(await call(session, 'setData', { data: { nom: 'A', commune: '44143' }, save: true }))
+    assert.match(first, /Saved|saved/)
+    const second = textOf(await call(session, 'setData', { data: { nom: 'B', commune: '44109' }, save: true }))
+    assert.match(second, /saved/)
+    assert.doesNotMatch(second, /not picked/)
     assert.equal(saved.length, 2)
   })
 

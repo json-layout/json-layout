@@ -564,6 +564,12 @@ export class FormSession {
     if (!this.valid && !allowInvalid) {
       throw sessionError(`"${this.title}" is not valid: fix the reported errors, or allow invalid saves`, 'invalid')
     }
+    // a person on screen can only pick a listed option: a value no suggestion listed is never saved,
+    // whatever the call (an explicit save, saveForm, its preview), allowInvalid or not
+    const unpicked = this._webmcp?.unpickedValues() ?? []
+    if (unpicked.length) {
+      throw sessionError(`"${this.title}" not saved: ${unpickedPhrase(unpicked)}; pick them with ${this._spec.prefixName ?? ''}getFieldSuggestions`, 'unpicked')
+    }
   }
 
   /**
@@ -658,7 +664,10 @@ export class FormSession {
       if (this._creating) {
         const version = this._version
         const dropped = !isDeepStrictEqual(layout.data, snapshot)
+        const previous = this._webmcp
         this._install(/** @type {import('@json-layout/core').CompiledLayout} */(this._compiled), undefined)
+        // what was offered stays offered: the next record picks from the same lists
+        if (previous) this._webmcp?.inheritOffered(previous)
         this._version = this._loadedVersion
         return { version, emptied: true, ...(dropped ? { dropped } : {}) }
       }
@@ -759,7 +768,7 @@ This document is read-only here: your edits stay in this session and ${prefix}sa
 
 ## Saving
 
-Your edits stay in this session until you save them: pass save: true to ${prefix}setData, ${prefix}setFieldValue or ${prefix}editArray to save with the write, or call ${prefix}saveForm. A save persists the whole document and is refused while the form is invalid; save: true is also held while a list field holds a value not picked from its suggestions. ${reload}
+Your edits stay in this session until you save them: pass save: true to ${prefix}setData, ${prefix}setFieldValue or ${prefix}editArray to save with the write, or call ${prefix}saveForm. A save persists the whole document and is refused while the form is invalid or a list field holds a value not picked from its suggestions; the call then answers an error starting with the not saved line, and its edits stay in the session. ${reload}
 `
   }
 
@@ -820,7 +829,9 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
             return { result, saving: this._afterWrite(requested) }
           })
           if (!saving) return result
-          return appendLines(result, await saving)
+          const { lines, held } = await saving
+          // a held save leads and is an error: a batch of calls reads a soft last line as done
+          return held ? { ...result, content: [{ type: 'text', text: lines.join('\n') }, ...(result.content ?? [])], isError: true } : appendLines(result, lines)
         }
       }
     }))
@@ -836,20 +847,16 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
               // in turn with the writes, up to the save's snapshot
               const turn = await this._serial(async () => {
                 if (this._isStale(options)) return { refused: staleResult() }
-                const unpicked = this._webmcp?.unpickedValues() ?? []
                 const saving = this.save()
                 // awaited below, once out of turn
                 saving.catch(() => {})
-                return { unpicked, saving }
+                return { saving }
               })
               if ('refused' in turn) return turn.refused
               try {
-                const { unpicked } = turn
                 const result = await turn.saving
                 const suffix = result.version === undefined ? '' : ` (version ${String(result.version)})`
-                const lines = [`Saved "${title}"${suffix}${emptiedPhrase(result)}${serverChangedPhrase(result, prefix)}.`]
-                if (unpicked.length) lines.push(`warning: ${unpickedPhrase(unpicked)}; saved anyway`)
-                return { content: [{ type: 'text', text: lines.join('\n') }] }
+                return { content: [{ type: 'text', text: `Saved "${title}"${suffix}${emptiedPhrase(result)}${serverChangedPhrase(result, prefix)}.` }] }
               } catch (err) {
                 return { content: [{ type: 'text', text: `Error: ${message(err)}` }], isError: true }
               }
@@ -885,36 +892,36 @@ Your edits stay in this session until you save them: pass save: true to ${prefix
    * What a write adds to its answer about saving: in explicit mode, only when it asked for
    * a save; in auto mode, always.
    * @param {boolean} requested - the write passed `save: true`
-   * @returns {Promise<string[]>}
+   * @returns {Promise<{ lines: string[], held: boolean }>} `held`: the write asked for a save that was refused
    */
   async _afterWrite (requested) {
     const prefix = this._spec.prefixName ?? ''
     if (this.saveMode === 'auto') {
       // allowInvalid is not read here: auto mode persists only what leaves the form valid
-      if (!this.valid) return ['not saved yet: the form is invalid']
+      if (!this.valid) return { lines: ['not saved yet: the form is invalid'], held: false }
       try {
-        return [savedLine(await this._autoSave(), prefix)]
+        return { lines: [savedLine(await this._autoSave(), prefix)], held: false }
       } catch (err) {
-        return [`not saved: ${message(err)}`]
+        return { lines: [`not saved: ${message(err)}`], held: false }
       }
     }
     if (!requested) {
       // "form is valid" alone read as done: an agent told the person a button was added to
       // the draft that nothing had saved
-      return this.modified ? [`not saved: your edits stay in this session until you save them (save: true on a write, or ${prefix}saveForm)`] : []
+      return { lines: this.modified ? [`not saved: your edits stay in this session until you save them (save: true on a write, or ${prefix}saveForm)`] : [], held: false }
     }
     const allowInvalid = this._spec.allowInvalid ?? false
     // the write's answer above lists the errors
-    if (!this.valid && !allowInvalid) return ['not saved: the form is invalid, see the errors above']
-    // the fast path carries only checked values; saveForm is the deliberate override
+    if (!this.valid && !allowInvalid) return { lines: ['not saved: the form is invalid, see the errors below'], held: true }
+    // only listed values are saved, as on screen (saveForm refuses them too, in _assertCanSave)
     const unpicked = this._webmcp?.unpickedValues() ?? []
     if (unpicked.length) {
-      return [`not saved: ${unpickedPhrase(unpicked)}; pick them with ${prefix}getFieldSuggestions, or ${prefix}saveForm saves anyway`]
+      return { lines: [`not saved: ${unpickedPhrase(unpicked)}; pick them with ${prefix}getFieldSuggestions`], held: true }
     }
     try {
-      return [savedLine(await this.save(), prefix)]
+      return { lines: [savedLine(await this.save(), prefix)], held: false }
     } catch (err) {
-      return [`not saved: ${message(err)}`]
+      return { lines: [`not saved: ${message(err)}`], held: true }
     }
   }
 
